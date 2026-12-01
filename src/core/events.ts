@@ -201,7 +201,7 @@ export class ConnectorEvents implements RelayEventChannel {
   }
 
   /** Sends an owner-directed note. Resolves the calling pane to an agent id when the runtime can. */
-  async notify(input: { text: unknown; paneId?: unknown; agentId?: unknown; channel?: unknown; attachments?: unknown }): Promise<NotifyResult> {
+  async notify(input: { text: unknown; paneId?: unknown; terminalId?: unknown; agentId?: unknown; channel?: unknown; attachments?: unknown }): Promise<NotifyResult> {
     if (!this.adapter.getCapabilities().readOutput) throw new ConnectError('unsupported_capability', 'This connector does not share agent output, so notes are turned off.', 'Use a runtime with output support.');
     const attachments = noteAttachments(input.attachments);
     // With files the text is an optional caption.
@@ -209,7 +209,10 @@ export class ConnectorEvents implements RelayEventChannel {
     const channel = noteChannel(input.channel);
     const agentId = input.agentId !== undefined
       ? await this.explicitAgent(input.agentId)
-      : await this.resolveAgent(input.paneId);
+      // A herdr-core terminal inherits HERDR_PANE_ID from the Herdr pane that started the core, and a relay can
+      // serve both runtimes, so the terminal id wins when it names an agent. A Herdr app run inside a core
+      // terminal is the reverse case: that terminal is no agent, so its panes fall through to the pane id.
+      : (await this.resolveAgent(input.terminalId)) ?? (await this.resolveAgent(input.paneId));
     // The channel and attachments are echoed back so `peerband notify` can tell this relay from one that ignores them.
     const echo = { ...(channel ? { channel } : {}), ...(attachments ? { attachments } : {}) };
     if (!this.send) return { sent: false, agentId, ...echo };

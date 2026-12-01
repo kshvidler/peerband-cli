@@ -24,7 +24,7 @@
   <a href="https://peerband.com/dashboard">Dashboard</a>
 </p>
 
-PeerBand connects ChatGPT, Claude or any MCP client to the coding agents (Claude Code, Codex, Gemini CLI, OpenCode and others) running in [Herdr](https://herdr.dev) on your machine. Ask what they're doing, send the next instruction, share access with a teammate, and get a note in Slack, Discord or your own endpoint when an agent needs you.
+PeerBand connects ChatGPT, Claude or any MCP client to the coding agents (Claude Code, Codex, Gemini CLI, OpenCode and others) running in [Herdr](https://herdr.dev) on your machine: the Herdr terminal app, or [herdr-core](https://github.com/herdrdev/herdr-core) (`hc`) and the Herdr desktop app built on it. Ask what they're doing, send the next instruction, share access with a teammate, and get a note in Slack, Discord or your own endpoint when an agent needs you.
 
 This repository is the open-source client: the `peerband` command-line tool and the Herdr plugin. It runs on your machine and connects out to the PeerBand relay; nothing connects in.
 
@@ -47,7 +47,7 @@ This project is unofficial and is not affiliated with Herdr or Amazon.
 ## Requirements
 
 - Node.js 22.13 or newer
-- Herdr 0.9.3 or newer (needed for the Relay tab)
+- Herdr 0.9.3 or newer (needed for the Relay tab), or herdr-core 0.1.21 or newer (`hc`, also installed by the Herdr desktop app)
 - A PeerBand account (peerband.com)
 
 ## Install
@@ -107,6 +107,42 @@ No browser available? Pass a one-time grant from the PeerBand dashboard instead:
 
 The agent tools take an optional `installation_id`; it can be left out when you have one machine, or exactly one online. Clients that support MCP Events can subscribe to agent status changes and notes instead of waiting. Full reference: [peerband.com/docs](https://peerband.com/docs#tools).
 
+## The same tools from the CLI
+
+Agents on a logged-in machine can use every PeerBand MCP tool with `peerband` commands, without an MCP client. The commands use this machine's login (it acts as your account), send the MCP tool's arguments and print its result as JSON:
+
+| Command | MCP tool |
+| --- | --- |
+| `peerband machines` | `list_machines` |
+| `peerband agents [--status S] [--workspace W] [--machine NAME] [--limit N] [--cursor C]` | `list_agents` |
+| `peerband agent status ID` | `get_agent_status` |
+| `peerband agent output ID [--lines N] [--bytes N] [--cursor C] [--text]` | `get_agent_output` |
+| `peerband agent send ID "<message>" [--key KEY]` | `send_agent_message` |
+| `peerband agent wait ID [--until idle,blocked] [--timeout SECONDS]` | `wait_for_agent` |
+| `peerband agent ask ID "<message>" [--timeout SECONDS] [--output-lines N] [--key KEY]` | `ask_agent` |
+| `peerband request REQUEST_ID` | `get_request_status` |
+| `peerband env list --here`, `peerband env ACTION --here [...]` | `list_environment`, `control_environment` |
+| `peerband concierge ask\|run\|cancel\|inbox\|reply` | `concierge_*` (Premium) |
+| `peerband tools`, `peerband tool NAME '{"arg": "value"}'` | Any tool by name, with raw JSON arguments |
+
+Every command takes `--installation ID` (from `peerband machines`) or `--here` for this machine; without either, the MCP default applies (your only machine, or the only one online). A message or `ask` without `--key` gets a new random idempotency key; if the network fails mid-write the CLI prints the key, so a retry with `--key` never delivers twice.
+
+Hand work to another agent and read its answer:
+
+```sh
+peerband agents --installation 1f0c…                  # find the agent id
+peerband agent ask herdr_1a2b… "Run the tests and summarise failures"   --installation 1f0c… --timeout 900 --output-lines 60
+```
+
+Waits use the live event stream, never polling. Up to 50 seconds is one server call; a longer `--timeout` (up to 3600) keeps waiting with more calls, like an MCP task. `reason: "timeout"` is a result, not an error (exit 0); a tool error prints `{"error": {code, message, next_step}}` on stdout and exits 1.
+
+Access is the same as for MCP clients:
+
+- The login carries read and message access to your machines, like a personal MCP token. Shares keep their role (read-only shares can't send), and a machine that turned messages off refuses them.
+- Environment control reaches **this machine only** (`--here`). Other machines need the dashboard or an MCP client with `environment:control` consent. The connector's `enableEnvironmentControl` switch still applies. There is no shell typing from the CLI.
+- The receiving agent's first line says the message came from a coding agent working for you, through the PeerBand CLI.
+- At most 120 tool calls a minute per machine. Logging out on the server (revoking the machine) stops these commands at once.
+
 ## Logging in
 
 ```
@@ -136,6 +172,32 @@ The plugin adds a persistent tab titled `PeerBand Relay [On]` or `[Off]` that sh
 - **Q**, **Esc** or **Ctrl+C** asks to close the tab; press it again to confirm. Closing it disconnects the relay.
 - The tab is reopened when Herdr starts. `peerband relay` opens or focuses it at any time.
 
+## herdr-core and the Herdr desktop app
+
+[herdr-core](https://github.com/herdrdev/herdr-core) (`hc`) runs terminals and agents that keep running after you close the window; the Herdr desktop app draws spaces, tabs and panes on top of it.
+
+One relay serves both. The Relay tab in the Herdr terminal app also lists the agents in herdr-core whenever a core is running, so if you use the terminal app you need nothing else. Without the terminal app, run the relay in the background, since herdr-core has no plugin tab:
+
+```sh
+peerband relay --core      # connect this machine's herdr-core agents
+peerband status            # Relay: Connected (in the background, for herdr-core)
+peerband relay --stop      # disconnect
+```
+
+`peerband setup` starts it for you when herdr-core is installed and the Herdr terminal app is not. It keeps running when you close the desktop app or a terminal, and it reconnects when the core restarts. It does not start again by itself after you log out or restart the computer: run `peerband relay --core` again. The background relay serves the Herdr terminal app too whenever that runs, so one relay covers both whichever way you start it; `peerband relay --core` while a Relay tab is open just says herdr-core is already served.
+
+How it works:
+
+- The relay connects to a core that is already running (the desktop app starts one, and so do commands such as `hc run`) and never starts one itself. When the core stops, its agents leave the list; they come back within about 30 seconds of it starting again.
+- The connector talks to the core through `hc connect` (JSON-RPC over stdin and stdout), so it uses the same core, socket and named pipe as `hc` itself, including `HC_SOCKET`. It needs `hc` on `PATH`, `HC_BIN`, or `herdrCore.binary` in `connector.json`.
+- An agent is a live terminal on this machine whose program reports its status through OSC 7501, the way herdr-core and the desktop app see it. Plain shells are not agents. Terminals on machines your core added (`box/t3`) are not shown: run a relay on that machine.
+- Status changes arrive from the core's event stream (`events.subscribe`), never from reading the screen.
+- Spaces and tabs come from the desktop app's layout. Agents that no tab shows, such as ones started with `hc run --bg`, are grouped under **Background**.
+- Messages are typed into the agent's terminal with `terminal.send`, which waits for you to finish an unsent draft (up to a minute). Core refuses to type into a blocked agent. Terminal addresses (`t7`) are never reused, and the connector checks that the same program still runs there right before it sends.
+- `peerband notify` inside a core terminal names its agent through `HC_TERMINAL_ID`, even when the core was started from a Herdr pane and its terminals inherited that pane's `HERDR_PANE_ID`.
+- In `list_environment`, each workspace carries `runtime` (`herdr` or `herdr-core`) and `readOnly`.
+- The dashboard shows the layout but cannot change it yet: creating, renaming and closing spaces, tabs and panes is a Herdr terminal app feature for now. Reading a plain shell's output works.
+
 ## Commands
 
 | Command | What it does |
@@ -145,12 +207,13 @@ The plugin adds a persistent tab titled `PeerBand Relay [On]` or `[Off]` that sh
 | `peerband logout` | Stop a running relay, close its tab, delete the local relay state and the local credential. Does not revoke it on the server |
 | `peerband status` | Show login, relay, messaging and Herdr state, including whether the Herdr plugin is the right one. `--json` for machine-readable output |
 | `peerband update` | Update the CLI from npm and then the Herdr plugin to match, restarting the relay if it was running. Already up to date: checks the plugin and repairs it. Flags: `--check` (only report), `--yes`, `--json` |
-| `peerband connect` | Run the connector in the foreground. Flags: `--runtime herdr\|mock`, `--read-only`, `--config PATH`, `--server URL` (`--enable-writes` is still accepted but redundant) |
-| `peerband relay` | Open or focus the Relay tab in Herdr. If the plugin is missing the wrong version, a local checkout, or points at another config directory, it offers to repair it first |
+| `peerband connect` | Run the connector in the foreground. Flags: `--runtime auto\|herdr\|herdr-core\|mock`, `--read-only`, `--config PATH`, `--server URL` (`--enable-writes` is still accepted but redundant) |
+| `peerband relay` | Open or focus the Relay tab in Herdr. If the plugin is missing the wrong version, a local checkout, or points at another config directory, it offers to repair it first. `--core` runs the relay in the background instead, for herdr-core without the Herdr terminal app; `--stop` stops whichever relay is running |
 | `peerband skill` | Install or update the PeerBand agent skill for every coding agent on this machine (through `npx skills add`, falling back to a copy). Keeps a skill you edited unless `--force`; `--copy` skips npx |
 | `peerband share` | Create a single-use invite link that shares this machine with another PeerBand user (read only; `--message` also allows messages; `--expires DAYS`, default 7). `share list` shows who has access and unused links; `share revoke ID` removes access or cancels a link |
-| `peerband notify "<text>"` | From inside a Herdr pane: send the machine owner a short note (1 to 1024 characters) through the running relay, for example when a long task finished or an agent is blocked on a decision. The note names the agent in that pane. `--channel NAME` sends it to one of your channels instead, such as `telegram` (see below). `--attach PATH` (up to 5 times) sends files with it, such as a screenshot or a report. `--json` for machine-readable output |
+| `peerband notify "<text>"` | From inside a Herdr pane or a herdr-core terminal: send the machine owner a short note (1 to 1024 characters) through the running relay, for example when a long task finished or an agent is blocked on a decision. The note names the agent in that pane. `--channel NAME` sends it to one of your channels instead, such as `telegram` (see below). `--attach PATH` (up to 5 times) sends files with it, such as a screenshot or a report. `--json` for machine-readable output |
 | `peerband channels` | List the channels this machine can send notes to (name, format, state). `--json` for machine-readable output |
+| `peerband machines`, `agents`, `agent`, `request`, `env`, `concierge`, `tools`, `tool` | The PeerBand MCP tools as commands; see [The same tools from the CLI](#the-same-tools-from-the-cli) |
 | `peerband herdr install` | Install (or update) the Herdr plugin. Stops the relay and closes its tab first, puts the previous plugin back if the new one fails, and reopens the tab afterwards |
 | `peerband herdr uninstall` | Stop the relay, close its tab, remove the plugin and its `settings.json`, and delete the local relay state and stale locks (your login is kept) |
 | `peerband --version`, `help [command]` | Version and help |
@@ -167,6 +230,7 @@ Optional `connector.json`:
 
 ```json
 {
+  "runtime": "auto",
   "allowedAgents": ["claude"],
   "allowedWorkspaces": ["my-project"],
   "enableWrites": false,
@@ -177,15 +241,19 @@ Optional `connector.json`:
     "binary": "/path/to/herdr",
     "machineId": "my-laptop",
     "timeoutMs": 5000
+  },
+  "herdrCore": {
+    "binary": "/path/to/hc",
+    "timeoutMs": 10000
   }
 }
 ```
 
-All fields are optional. `enableWrites` defaults to `true`; set it to `false` to make this machine read-only (the same as `peerband connect --read-only`; it also applies to the Relay tab). `allowedAgents` and `allowedWorkspaces` restrict what MCP clients can see; `stateDirectory` moves the receipt store (default `state/` in the config home). The `herdr` block is only needed when Herdr is not on `PATH` or you target a specific session.
+All fields are optional. `enableWrites` defaults to `true`; set it to `false` to make this machine read-only (the same as `peerband connect --read-only`; it also applies to the Relay tab). `allowedAgents` and `allowedWorkspaces` restrict what MCP clients can see; `stateDirectory` moves the receipt store (default `state/` in the config home). The `herdr` block is only needed when Herdr is not on `PATH` or you target a specific session. `runtime` chooses what the connector serves when neither `--runtime` nor `PEERBAND_RUNTIME` is set: `auto` (the default: the Herdr terminal app, plus herdr-core whenever a core runs), `herdr` (the terminal app only) or `herdr-core` (herdr-core only, starting a core if none runs). `peerband relay --core` always runs `auto`. The `herdrCore` block is only needed when `hc` is not on `PATH` (the connector also looks in the installer's default folder).
 
 ## Agent events and notes
 
-While the relay is connected, the connector tells PeerBand when one of your agents changes state, so the dashboard and MCP clients can read an agent's output when something happened instead of polling it every few seconds (each read makes the Herdr pane jump). It subscribes to Herdr's socket events (`events.subscribe`: agent status changes, and agents appearing or exiting) and sends small `event` frames over the existing relay connection:
+While the relay is connected, the connector tells PeerBand when one of your agents changes state, so the dashboard and MCP clients can read an agent's output when something happened instead of polling it every few seconds (each read makes the Herdr pane jump). It subscribes to Herdr's socket events (`events.subscribe`: agent status changes, and agents appearing or exiting), or to herdr-core's event stream, and sends small `event` frames over the existing relay connection:
 
 - `agent.status_changed`: agent id, new and previous status (`idle`, `working`, `blocked`, `done`, `unknown`), label, workspace and revision, exactly as `list_agents` reports them.
 - `agents.changed`: agents appeared, exited or changed occupant; clients list agents again. Also sent once after every reconnect.
