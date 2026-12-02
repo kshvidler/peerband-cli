@@ -47,6 +47,8 @@ export interface RelayEventChannel {
 export const NOTE_MAX_CHARS = 1024;
 /** A channel is one of the owner's webhook endpoints, addressed by its name (`peerband notify --channel`). */
 export const CHANNEL_NAME = /^[a-z0-9][a-z0-9-]{0,31}$/;
+/** A named Discord channel for a note (`peerband notify --channel discord --thread NAME`). */
+export const THREAD_NAME = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const PANE_ID = /^[A-Za-z0-9._:-]{1,128}$/;
 /** Files a note carries: ids from PeerBand's attachment API (`peerband notify --attach`). */
 export const ATTACHMENT_ID = /^att_[A-Za-z0-9_-]{20,40}$/;
@@ -79,6 +81,16 @@ export function noteChannel(channel: unknown): string | undefined {
   return channel;
 }
 
+/** Validates the optional thread of a note: a named channel inside the chosen channel (Discord only for now). */
+export function noteThread(thread: unknown, channel: string | undefined): string | undefined {
+  if (thread === undefined || thread === null) return undefined;
+  if (typeof thread !== 'string' || !THREAD_NAME.test(thread)) {
+    throw new ConnectError('invalid_argument', 'Invalid thread name.', 'Thread names are 1 to 64 lowercase letters, digits or dashes, starting with a letter or digit.');
+  }
+  if (channel === undefined) throw new ConnectError('invalid_argument', 'A thread needs a channel.', 'Use it with `--channel discord`.');
+  return thread;
+}
+
 /**
  * Validates and cleans a note for `agent.notified`: strips control and ANSI sequences, redacts likely secrets
  * (best effort, same rules as agent output) and enforces 1..1024 characters.
@@ -108,7 +120,7 @@ export interface ConnectorEventsOptions {
   log?: (message: string) => void;
 }
 
-export interface NotifyResult { sent: boolean; agentId: string | null; eventId?: string; channel?: string; attachments?: string[] }
+export interface NotifyResult { sent: boolean; agentId: string | null; eventId?: string; channel?: string; thread?: string; attachments?: string[] }
 
 /**
  * Turns runtime events into relay frames: applies the agent allow-lists, coalesces bursts per agent, caps the
@@ -201,12 +213,13 @@ export class ConnectorEvents implements RelayEventChannel {
   }
 
   /** Sends an owner-directed note. Resolves the calling pane to an agent id when the runtime can. */
-  async notify(input: { text: unknown; paneId?: unknown; terminalId?: unknown; agentId?: unknown; channel?: unknown; attachments?: unknown }): Promise<NotifyResult> {
+  async notify(input: { text: unknown; paneId?: unknown; terminalId?: unknown; agentId?: unknown; channel?: unknown; thread?: unknown; attachments?: unknown }): Promise<NotifyResult> {
     if (!this.adapter.getCapabilities().readOutput) throw new ConnectError('unsupported_capability', 'This connector does not share agent output, so notes are turned off.', 'Use a runtime with output support.');
     const attachments = noteAttachments(input.attachments);
     // With files the text is an optional caption.
     const text = attachments && (typeof input.text !== 'string' || input.text.trim() === '') ? '' : cleanNote(input.text);
     const channel = noteChannel(input.channel);
+    const thread = noteThread(input.thread, channel);
     const agentId = input.agentId !== undefined
       ? await this.explicitAgent(input.agentId)
       // A herdr-core terminal inherits HERDR_PANE_ID from the Herdr pane that started the core, and a relay can
@@ -214,7 +227,7 @@ export class ConnectorEvents implements RelayEventChannel {
       // terminal is the reverse case: that terminal is no agent, so its panes fall through to the pane id.
       : (await this.resolveAgent(input.terminalId)) ?? (await this.resolveAgent(input.paneId));
     // The channel and attachments are echoed back so `peerband notify` can tell this relay from one that ignores them.
-    const echo = { ...(channel ? { channel } : {}), ...(attachments ? { attachments } : {}) };
+    const echo = { ...(channel ? { channel } : {}), ...(thread ? { thread } : {}), ...(attachments ? { attachments } : {}) };
     if (!this.send) return { sent: false, agentId, ...echo };
     this.refillNotes();
     if (this.noteTokens < 1) throw new ConnectError('rate_limited', `Too many notes: at most ${this.notesPerMinute} per minute.`, 'Wait a minute, and send one note per important result.');
