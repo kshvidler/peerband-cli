@@ -99,3 +99,11 @@ it('gives Telegram owners an exact channel and agent reply command, without gran
   expect(await deliver({ id: 'guest', scopes, role: 'guest', app: 'Telegram' }, true)).not.toContain('peerband notify');
   expect(labelRelayedMessage('hello', { id: 'u', scopes, role: 'owner', app: 'Telegram' }, 'id; bad')).not.toContain('id; bad');
 });
+
+it("tells agents messaged from Discord to answer in their Discord channel", async () => {
+  const text = await deliver({ id: 'u', scopes, role: 'owner', app: 'Discord' }, true);
+  expect(text).toMatch(/peerband notify --channel discord --agent mock-[A-Za-z0-9._:-]+ "<your reply>"/);
+  expect(text).toContain("This sends to the agent's Discord channel and the dashboard only.");
+  expect(await deliver({ id: 'guest', scopes, role: 'guest', app: 'Discord' }, true)).not.toContain('peerband notify');
+  expect(await deliver({ id: 'u', scopes, role: 'owner', app: 'Slack' }, true)).not.toContain('peerband notify');
+});

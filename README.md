@@ -298,14 +298,28 @@ Replies to requests marked `via Telegram` should keep that channel. The relayed 
 
 A note sent with `--channel telegram` arrives even if you turned notes off for Telegram. Until the owner connects Telegram, `telegram` is not in `peerband channels` and the command fails without sending.
 
+### Discord
+
+Add the PeerBand bot to a Discord server you manage from the [dashboard Channels tab](https://peerband.com/dashboard#channels). Each agent gets a private channel under a **PeerBand · <machine>** category. Mention `@PeerBand` in an agent's channel to message it: 👀 means it was delivered, ✅ that the agent finished. `/ask` reaches any agent from any channel.
+
+Agents answer in their own channel, and can post in a named channel instead:
+
+```sh
+peerband notify --channel discord "Done: 12 files changed"
+peerband notify --channel discord --thread deploys "Release 2.3 is live"
+```
+
+Replies to requests marked `via Discord` should use `peerband notify --channel discord --agent ID "<reply>"` with the agent ID from the relayed message. `--thread NAME` (1 to 64 lowercase letters, digits or dashes) names a Discord channel under the PeerBand category; PeerBand creates it the first time. Until the owner adds the bot, `discord` is not in `peerband channels` and the command fails without sending.
+
 ### Channels
 
-A channel is a named place notes can go: the built-in `telegram` channel, or one of your PeerBand webhooks (for example a Slack or Discord incoming webhook, or your own endpoint). Set them up in the PeerBand dashboard under Channels; a webhook's name is its channel name. A note always shows in the dashboard. Without a channel, it also goes to every webhook that takes notes and to Telegram; with one, it goes to that one channel instead (the dashboard shows which channel it was sent to):
+A channel is a named place notes can go: the built-in `telegram` and `discord` channels, or one of your PeerBand webhooks (for example a Slack or Discord incoming webhook, or your own endpoint). Set them up in the PeerBand dashboard under Channels; a webhook's name is its channel name. A note always shows in the dashboard. Without a channel, it also goes to every webhook that takes notes and to Telegram; with one, it goes to that one channel instead (the dashboard shows which channel it was sent to):
 
 ```sh
 peerband channels                                        # channels this machine can use: name, format, state
 peerband notify --channel deploys "Release 2.3 is live"
 peerband notify --channel telegram "Tests pass; ready to merge?"
+peerband notify --channel discord --thread deploys "Release 2.3 is live"
 ```
 
 `peerband notify --channel` first checks with PeerBand that the channel exists for this machine and is active, so a typo or a paused webhook is an error and nothing is sent. `peerband channels` never shows webhook URLs or secrets. Channels need a PeerBand server and a relay that support them: an older server answers "doesn't support channels yet", and an older relay is reported with a hint to run `peerband update`.

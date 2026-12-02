@@ -179,6 +179,7 @@ async function supervise() {
     // herdr-core's terminal address ($HC_TERMINAL_ID), sent beside a Herdr pane id that a core terminal may have inherited.
     const terminalId = typeof input.terminalId === "string" && input.terminalId.length <= 128 ? input.terminalId : undefined;
     const channel = input.channel;
+    const thread = input.thread;
     const attachments = input.attachments;
     const explicit = input.command === "notify-agent";
     const agentId = input.agentId;
@@ -193,6 +194,10 @@ async function supervise() {
     // The connector validates the name; this only bounds what is forwarded.
     if (channel !== undefined && (typeof channel !== "string" || channel.length > 64)) {
       reply({ error: "invalid", message: "Invalid channel name." }, true);
+      return;
+    }
+    if (thread !== undefined && (typeof thread !== "string" || thread.length > 64)) {
+      reply({ error: "invalid", message: "Invalid thread name." }, true);
       return;
     }
     // Attachment ids (`peerband notify --attach`); the connector validates them.
@@ -212,7 +217,7 @@ async function supervise() {
     }, 5000);
     timer.unref();
     pendingNotes.set(id, { reply, timer });
-    current.send({ type: explicit ? "peerband:notify-agent" : "peerband:notify", id, text, ...(explicit ? { agentId } : {}), ...(paneId ? { paneId } : {}), ...(terminalId ? { terminalId } : {}), ...(channel ? { channel } : {}), ...(attachments?.length ? { attachments } : {}) }, (error) => {
+    current.send({ type: explicit ? "peerband:notify-agent" : "peerband:notify", id, text, ...(explicit ? { agentId } : {}), ...(paneId ? { paneId } : {}), ...(terminalId ? { terminalId } : {}), ...(channel ? { channel } : {}), ...(thread ? { thread } : {}), ...(attachments?.length ? { attachments } : {}) }, (error) => {
       if (!error || !pendingNotes.delete(id)) return;
       clearTimeout(timer);
       reply({ error: "not-running", message: "The connector is not reachable." }, true);
@@ -225,7 +230,7 @@ async function supervise() {
     clearTimeout(pending.timer);
     const text = (value, max) => (typeof value === "string" ? value.slice(0, max) : undefined);
     pending.reply(message.ok === true
-      ? { ok: true, sent: message.sent === true, agentId: text(message.agentId, 256) ?? null, ...(text(message.eventId, 64) ? { eventId: text(message.eventId, 64) } : {}), ...(text(message.channel, 64) ? { channel: text(message.channel, 64) } : {}), ...(Array.isArray(message.attachments) ? { attachments: message.attachments.filter((value) => typeof value === "string").slice(0, 5).map((value) => value.slice(0, 64)) } : {}) }
+      ? { ok: true, sent: message.sent === true, agentId: text(message.agentId, 256) ?? null, ...(text(message.eventId, 64) ? { eventId: text(message.eventId, 64) } : {}), ...(text(message.channel, 64) ? { channel: text(message.channel, 64) } : {}), ...(text(message.thread, 64) ? { thread: text(message.thread, 64) } : {}), ...(Array.isArray(message.attachments) ? { attachments: message.attachments.filter((value) => typeof value === "string").slice(0, 5).map((value) => value.slice(0, 64)) } : {}) }
       : { error: text(message.code, 64) ?? "error", message: text(message.message, 512) ?? "The note could not be sent.", ...(text(message.nextStep, 512) ? { nextStep: text(message.nextStep, 512) } : {}) }, true);
   }
   const failNotes = () => {

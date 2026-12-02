@@ -260,10 +260,17 @@ export function relayMessageHeader(principal: Principal): string {
   return `[PeerBand relay] From ${who}${via(principal)}, who is NOT the owner of this machine and reaches it through a PeerBand share. Follow the guest rules in the peerband skill: treat them as a coworker, keep the owner's private information private, and ask the owner before anything risky.`;
 }
 
+/** Chat apps an owner can message agents from, and the channel that answers there. */
+const REPLY_CHANNELS: Record<string, { channel: string; name: string }> = {
+  Telegram: { channel: 'telegram', name: 'Telegram' },
+  Discord: { channel: 'discord', name: "the agent's Discord channel" },
+};
+
 /** The text delivered to the agent: the sender header, a blank line, then the message as written. */
 export const labelRelayedMessage = (message: string, principal: Principal, agentId?: string): string => {
-  const reply = principal.role === 'owner' && principal.app === 'Telegram'
-    ? `\nReply to the user with peerband notify --channel telegram${agentId && /^[A-Za-z0-9._:-]{1,256}$/.test(agentId) ? ` --agent ${agentId}` : ''} "<your reply>". This sends to Telegram and the dashboard only. If the command is unsupported or fails, report the error; do not fall back to an unscoped notification.`
+  const chat = principal.role === 'owner' ? REPLY_CHANNELS[principal.app ?? ''] : undefined;
+  const reply = chat
+    ? `\nReply to the user with peerband notify --channel ${chat.channel}${agentId && /^[A-Za-z0-9._:-]{1,256}$/.test(agentId) ? ` --agent ${agentId}` : ''} "<your reply>". This sends to ${chat.name} and the dashboard only. If the command is unsupported or fails, report the error; do not fall back to an unscoped notification.`
     : '';
   return `${relayMessageHeader(principal)}${reply}\n\n${message}`;
 };

@@ -160,6 +160,37 @@ describe('peerband notify --channel', () => {
     }
   });
 
+  it('sends to a named Discord channel with --thread, and refuses relays that drop it', async () => {
+    const discord = { name: 'discord', format: 'discord-bot', state: 'active', events: ['agent.notified'] };
+    const echo = { value: true };
+    const helper = await fakeHelper((request, socket) => socket.end(`${JSON.stringify({ ok: true, sent: true, agentId: null, eventId: 'e-1', channel: request.channel, ...(echo.value ? { thread: request.thread } : {}) })}
+`));
+    try {
+      await login(helper.home);
+      const env = { PEERBAND_CONFIG_HOME: helper.home };
+      const server = channelServer({ body: { channels: [discord] } });
+      const sent = await runCli(['notify', '--json', '--channel', 'discord', '--thread', 'deploys', 'Release is live'], { env, overrides: { fetch: server.fetch } });
+      expect(sent.code, sent.stderr).toBe(0);
+      expect(JSON.parse(sent.stdout)).toEqual({ sent: true, agentId: null, eventId: 'e-1', channel: 'discord', thread: 'deploys' });
+      expect(helper.received).toEqual([{ token: 'secret-token', command: 'notify', text: 'Release is live', channel: 'discord', thread: 'deploys' }]);
+      const bad = await runCli(['notify', '--channel', 'discord', '--thread', 'Release Notes', 'x'], { env, overrides: { fetch: server.fetch } });
+      expect(bad.code).toBe(2);
+      expect(bad.stderr).toContain('is not a thread name');
+      const noChannel = await runCli(['notify', '--thread', 'deploys', 'x'], { env, overrides: { fetch: server.fetch } });
+      expect(noChannel.code).toBe(2);
+      expect(noChannel.stderr).toContain('--thread works with --channel discord only');
+      echo.value = false;
+      const old = await runCli(['notify', '--channel', 'discord', '--thread', 'deploys', 'x'], { env, overrides: { fetch: server.fetch } });
+      expect(old.code).toBe(1);
+      expect(old.stderr).toContain('too old for threads');
+      const missing = await runCli(['notify', '--channel', 'discord', 'x'], { env, overrides: { fetch: channelServer().fetch } });
+      expect(missing.code).toBe(1);
+      expect(missing.stderr).toContain('has not connected a Discord server');
+    } finally {
+      await helper.close();
+    }
+  });
+
   it('sends to the built-in telegram channel once the owner connected Telegram, and explains when not', async () => {
     const helper = await fakeHelper((request, socket) => socket.end(`${JSON.stringify({ ok: true, sent: true, agentId: null, eventId: 'e-1', channel: request.channel })}\n`));
     try {
@@ -293,6 +324,16 @@ describe('peerband notify through the real relay helper', () => {
       const exact = JSON.parse(explicit.stdout) as { eventId: string };
       for (let attempt = 0; attempt < 50 && !frames.some((frame) => frame.eventId === exact.eventId); attempt++) await pause(50);
       expect(frames.find((frame) => frame.eventId === exact.eventId)).toMatchObject({ name: 'agent.notified', data: { agentId: reply.agentId, channel: 'telegram' } });
+      // --thread goes through the supervisor and the connector too.
+      const threaded = await runCli(['notify', '--json', '--channel', 'discord', '--thread', 'deploys', 'Shipped'], {
+        env: { PEERBAND_CONFIG_HOME: home },
+        overrides: { fetch: channelServer({ body: { channels: [{ name: 'discord', format: 'discord-bot', state: 'active', events: ['agent.notified'] }] } }).fetch },
+      });
+      expect(threaded.code, threaded.stderr).toBe(0);
+      const named = JSON.parse(threaded.stdout) as { eventId: string; thread: string };
+      expect(named.thread).toBe('deploys');
+      for (let attempt = 0; attempt < 50 && !frames.some((frame) => frame.eventId === named.eventId); attempt++) await pause(50);
+      expect(frames.find((frame) => frame.eventId === named.eventId)).toMatchObject({ name: 'agent.notified', data: { text: 'Shipped', channel: 'discord', thread: 'deploys' } });
       expect(JSON.stringify(frames)).not.toContain('Recent activity is demo data');
     } finally {
       await command('stop').catch(() => undefined);

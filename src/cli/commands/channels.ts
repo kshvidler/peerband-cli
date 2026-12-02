@@ -12,6 +12,9 @@ export const NO_CHANNEL_SUPPORT = "This PeerBand server doesn't support channels
 /** The built-in channel for the owner's Telegram chat with the PeerBand bot. */
 export const TELEGRAM_CHANNEL = 'telegram';
 
+/** The built-in channel for the owner's Discord server with the PeerBand bot: each agent posts in its own channel there. */
+export const DISCORD_CHANNEL = 'discord';
+
 /** Where the owner adds channels: the Channels tab of the dashboard on this machine's server. */
 export const dashboardUrl = (credentials: Credentials): string => new URL('/dashboard', enrollmentBase(credentials.serverUrl)).href;
 
@@ -66,7 +69,7 @@ export const spec: CommandSpec = {
   summary: 'List the channels agents can send notes to',
   usage: 'peerband channels [list] [--json]',
   description:
-    "Lists the channels this machine can send notes to with `peerband notify --channel NAME`. A channel is either the built-in `telegram` channel, listed once the machine owner has connected Telegram to PeerBand, or one of the owner's webhooks (for example a Slack or Discord incoming webhook, or your own endpoint), addressed by its name. The owner sets them up in the PeerBand dashboard under Channels; only webhooks that include this machine are listed. Shows each channel's name, format and state; only active channels accept notes. Webhook URLs and secrets are never shown.",
+    "Lists the channels this machine can send notes to with `peerband notify --channel NAME`. A channel is either a built-in one (`telegram` once the machine owner has connected Telegram to PeerBand, `discord` once they added the PeerBand bot to a Discord server) or one of the owner's webhooks (for example a Slack or Discord incoming webhook, or your own endpoint), addressed by its name. The owner sets them up in the PeerBand dashboard under Channels; only webhooks that include this machine are listed. Shows each channel's name, format and state; only active channels accept notes. Webhook URLs and secrets are never shown.",
   options: [{ name: 'json', type: 'boolean', description: 'Print machine-readable JSON: {channels: [{name, format, state, events}]}.' }],
   positionals: { name: 'list', max: 1 },
   examples: [
