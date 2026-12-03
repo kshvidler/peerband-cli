@@ -16,7 +16,8 @@ export async function cleanupAll(): Promise<void> {
 
 export async function tempDir(prefix = 'peerband-cli-'): Promise<string> {
   const dir = await mkdtemp(join(tmpdir(), prefix));
-  cleanups.push(() => rm(dir, { recursive: true, force: true }));
+  // A child process can still be writing here as the test ends (ENOTEMPTY); rm retries those.
+  cleanups.push(() => rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
   return dir;
 }
 
