@@ -56,6 +56,7 @@ export function rootHelp(s: Style, version: string): string {
       '  --agent ID               Attribute a reply to this exact current agent',
       'peerband agents            List agents on your machines (peerband machines for the machines)',
       'peerband agent ask ID "…"  Hand work to another agent and wait for its answer',
+      'peerband events            Stream a machine\'s agent events live (status, notes, online)',
       'peerband tools             Every PeerBand MCP tool, as a command (results are JSON)',
     ]),
     ...section(s, 'Exit codes', ['0 ok   1 failure   2 usage error   3 not logged in   130 interrupted']),
