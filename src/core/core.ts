@@ -228,6 +228,8 @@ export interface Principal {
   email?: string;
   /** The app the message was sent from (for example "Telegram"), when the server names one. */
   app?: string;
+  /** Set with app "PeerBand Share": the guest's chat thread, for `peerband notify --channel share --thread`. */
+  thread?: string;
 }
 
 const EMAIL = /^[^\s@<>()[\]\\,;:"]{1,64}@[A-Za-z0-9.-]{1,190}$/;
@@ -266,12 +268,21 @@ const REPLY_CHANNELS: Record<string, { channel: string; name: string }> = {
   Discord: { channel: 'discord', name: "the agent's Discord channel" },
 };
 
+/** The app the server names for a guest of a link to one agent, who chats on a PeerBand page. */
+export const SHARE_APP = 'PeerBand Share';
+const SAFE_AGENT_ID = /^[A-Za-z0-9._:-]{1,256}$/;
+const SHARE_THREAD = /^[a-z0-9][a-z0-9-]{0,63}$/;
+
 /** The text delivered to the agent: the sender header, a blank line, then the message as written. */
 export const labelRelayedMessage = (message: string, principal: Principal, agentId?: string): string => {
+  const agent = agentId && SAFE_AGENT_ID.test(agentId) ? ` --agent ${agentId}` : '';
   const chat = principal.role === 'owner' ? REPLY_CHANNELS[principal.app ?? ''] : undefined;
-  const reply = chat
-    ? `\nReply to the user with peerband notify --channel ${chat.channel}${agentId && /^[A-Za-z0-9._:-]{1,256}$/.test(agentId) ? ` --agent ${agentId}` : ''} "<your reply>". This sends to ${chat.name} and the dashboard only. If the command is unsupported or fails, report the error; do not fall back to an unscoped notification.`
+  let reply = chat
+    ? `\nReply to the user with peerband notify --channel ${chat.channel}${agent} "<your reply>". This sends to ${chat.name} and the dashboard only. If the command is unsupported or fails, report the error; do not fall back to an unscoped notification.`
     : '';
+  if (principal.role !== 'owner' && principal.app === SHARE_APP && typeof principal.thread === 'string' && SHARE_THREAD.test(principal.thread)) {
+    reply = `\nThey chat with you on a PeerBand page and never see your terminal. Reply with peerband notify --channel share --thread ${principal.thread}${agent} "<your reply>". Only that reply reaches them (the owner sees it too). If the command fails, report the error in your output; do not send the reply anywhere else.`;
+  }
   return `${relayMessageHeader(principal)}${reply}\n\n${message}`;
 };
 

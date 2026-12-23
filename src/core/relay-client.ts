@@ -166,7 +166,7 @@ export async function runRemoteClient(
           const socket = new WebSocket(serverUrl, {
             headers: {
               Authorization: `Bearer ${credentials.credential}`,
-              "x-peerband-features": options.events ? "events,environment-control" : "environment-control",
+              "x-peerband-features": options.events ? "events,environment-control,share-replies" : "environment-control,share-replies",
             },
             maxPayload: MAX_FRAME,
             handshakeTimeout: 10_000,
