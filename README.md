@@ -104,6 +104,8 @@ No browser available? Pass a one-time grant from the PeerBand dashboard instead:
 | `wait_for_agent` | `agents:read` | Wait up to 50 seconds for an agent to reach a status (default: idle, blocked or done), without polling or reading output |
 | `send_agent_message` | `agents:message` | Send a message to an explicit agent ID. Fails with `write_disabled` on a read-only machine |
 | `get_request_status` | `agents:read` | The delivery receipt of an earlier message |
+| `list_channels` | `agents:read` | The channels notes can go to on a machine you own (Telegram, Discord and your webhooks by name), with format and state. Never URLs or secrets |
+| `send_note` | `agents:message` | Send yourself a note, like `peerband notify`: the dashboard and your channels, or only `channel`. 1 to 1024 characters, at most 10 a minute. Owner only |
 
 The agent tools take an optional `installation_id`; it can be left out when you have one machine, or exactly one online. Clients that support MCP Events can subscribe to agent status changes and notes instead of waiting. Full reference: [peerband.com/docs](https://peerband.com/docs#tools).
 
@@ -121,7 +123,9 @@ Agents on a logged-in machine can use every PeerBand MCP tool with `peerband` co
 | `peerband agent wait ID [--until idle,blocked] [--timeout SECONDS]` | `wait_for_agent` |
 | `peerband agent ask ID "<message>" [--timeout SECONDS] [--output-lines N] [--key KEY]` | `ask_agent` |
 | `peerband request REQUEST_ID` | `get_request_status` |
-| `peerband env list --here`, `peerband env ACTION --here [...]` | `list_environment`, `control_environment` |
+| `peerband env list --here`, `peerband env ACTION --installation ID [...]` | `list_environment`, `control_environment` |
+| `peerband channels` | `list_channels` (this machine; the tool also takes any machine you own) |
+| `peerband notify "<text>"` | `send_note` goes through the server instead of the relay, for any machine you own: `peerband tool send_note '{"text": "…", "installation_id": "…"}'` |
 | `peerband concierge ask\|run\|cancel\|inbox\|reply` | `concierge_*` (Premium) |
 | `peerband tools`, `peerband tool NAME '{"arg": "value"}'` | Any tool by name, with raw JSON arguments |
 
@@ -139,7 +143,7 @@ Waits use the live event stream, never polling. Up to 50 seconds is one server c
 Access is the same as for MCP clients:
 
 - The login carries read and message access to your machines, like a personal MCP token. Shares keep their role (read-only shares can't send), and a machine that turned messages off refuses them.
-- Environment control reaches **this machine only** (`--here`). Other machines need the dashboard or an MCP client with `environment:control` consent. The connector's `enableEnvironmentControl` switch still applies. There is no shell typing from the CLI.
+- `peerband env` needs an explicit machine: `--installation ID` or `--here`. The server decides which machines a CLI login may control; today that is this machine only, and other machines answer `insufficient_scope` (use the dashboard or an MCP client with `environment:control` consent for them). The connector's `enableEnvironmentControl` switch still applies. There is no shell typing from the CLI.
 - The receiving agent's first line says the message came from a coding agent working for you, through the PeerBand CLI.
 - At most 120 tool calls a minute per machine. Logging out on the server (revoking the machine) stops these commands at once.
 
@@ -213,6 +217,7 @@ How it works:
 | `peerband share` | Create a single-use invite link that shares this machine with another PeerBand user (read only; `--message` also allows messages; `--expires DAYS`, default 7). `share list` shows who has access and unused links; `share revoke ID` removes access or cancels a link |
 | `peerband notify "<text>"` | From inside a Herdr pane or a herdr-core terminal: send the machine owner a short note (1 to 1024 characters) through the running relay, for example when a long task finished or an agent is blocked on a decision. The note names the agent in that pane. `--channel NAME` sends it to one of your channels instead, such as `telegram` (see below). `--attach PATH` (up to 5 times) sends files with it, such as a screenshot or a report. `--json` for machine-readable output |
 | `peerband channels` | List the channels this machine can send notes to (name, format, state). `--json` for machine-readable output |
+| `peerband events` | Stream a machine's agent events live: status changes, agent list changes, notes (owner only) and the machine going online or offline. This machine by default; `--installation ID` for another one you own or that is shared with you. Reconnects by itself. `--json` prints one JSON object per line; `--count N` stops after N events |
 | `peerband machines`, `agents`, `agent`, `request`, `env`, `concierge`, `tools`, `tool` | The PeerBand MCP tools as commands; see [The same tools from the CLI](#the-same-tools-from-the-cli) |
 | `peerband herdr install` | Install (or update) the Herdr plugin. Stops the relay and closes its tab first, puts the previous plugin back if the new one fails, and reopens the tab afterwards |
 | `peerband herdr uninstall` | Stop the relay, close its tab, remove the plugin and its `settings.json`, and delete the local relay state and stale locks (your login is kept) |

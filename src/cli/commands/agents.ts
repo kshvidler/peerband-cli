@@ -265,8 +265,8 @@ const ENV_FIELDS = ['workspace-id', 'tab-id', 'pane-id', 'cwd', 'label', 'direct
 
 export const envSpec: CommandSpec = {
   name: 'env',
-  summary: "List or change this machine's Herdr workspaces, tabs and panes (list_environment, control_environment)",
-  usage: 'peerband env list --here | peerband env ACTION --here [--workspace-id ID] [--tab-id ID] [--pane-id ID] [--cwd PATH] [--label TEXT] [--direction D] [--name NAME] [--kind KIND] [--key KEY]',
+  summary: "List or change a machine's Herdr workspaces, tabs and panes (list_environment, control_environment)",
+  usage: 'peerband env list (--installation ID | --here) | peerband env ACTION (--installation ID | --here) [--workspace-id ID] [--tab-id ID] [--pane-id ID] [--cwd PATH] [--label TEXT] [--direction D] [--name NAME] [--kind KIND] [--key KEY]',
   description: [
     '`peerband env list` is the MCP tool list_environment: the workspaces, tabs and panes, including panes without an agent. Metadata only; labels are untrusted.',
     '',
@@ -277,9 +277,9 @@ export const envSpec: CommandSpec = {
     '  agent.rename      --pane-id --name',
     '  workspace/tab/pane.rename --<target>-id --label     workspace/tab/pane.focus --<target>-id',
     '  workspace/tab/pane.close  --<target>-id   ends everything running there; only when the owner asked for it',
-    'It returns a durable receipt: check it with `peerband request --here`. Reuse the same --key to retry; never a new one for an uncertain write.',
+    'It returns a durable receipt: check it with `peerband request` on the same machine (--installation ID or --here). Reuse the same --key to retry; never a new one for an uncertain write.',
     '',
-    "From the CLI, environment control reaches this machine only (pass --here). Other machines need the dashboard or an MCP client with environment:control consent. The connector's own switch (\"enableEnvironmentControl\": false) still turns it off. There is no shell typing, agent stop or permission approval.",
+    "Name the machine with --installation ID (from `peerband machines`) or --here for this one; there is no default. The server decides which machines this login may control: today that is this machine only, and other machines answer insufficient_scope (use the dashboard or an MCP client with environment:control consent for them). Only machines you own, never shared ones. The connector's own switch (\"enableEnvironmentControl\": false) still turns it off. There is no shell typing, agent stop or permission approval.",
   ].join('\n'),
   options: [
     INSTALLATION, HERE,
@@ -304,7 +304,7 @@ export const envSpec: CommandSpec = {
     const [action] = parsed.positionals;
     if (!action) throw new UsageError('Missing the action.', 'Use `peerband env list --here`, or an action such as pane.split. Run `peerband env --help`.');
     const base = await where(ctx, parsed);
-    if (!base.installation_id) throw new UsageError('Environment commands need an explicit machine.', 'Pass --here for this machine.');
+    if (!base.installation_id) throw new UsageError('Environment commands need an explicit machine.', 'Pass --installation ID (from `peerband machines`) or --here for this machine.');
     if (action === 'list') return runTool(ctx, (credentials) => callTool(ctx, credentials, 'list_environment', base));
     const needs = ENV_ACTIONS[action];
     if (!needs) throw new UsageError(`Unknown environment action "${sanitize(action)}".`, `Use list or one of: ${Object.keys(ENV_ACTIONS).join(', ')}.`);
@@ -430,7 +430,7 @@ export const toolsSpec: CommandSpec = {
   name: 'tools',
   summary: 'List the PeerBand tools this machine can call',
   usage: 'peerband tools',
-  description: 'Lists the PeerBand MCP tools this server offers the CLI (the concierge tools only when it is on), with the access this machine\'s login carries. Call any of them with `peerband tool NAME \'{"arg": "value"}\'`.',
+  description: 'Lists the PeerBand MCP tools this server offers the CLI (the concierge tools only when it is on), with the access this machine\'s login carries, for example list_channels and send_note (the tool forms of `peerband channels` and `peerband notify`, for any machine you own). Call any of them with `peerband tool NAME \'{"arg": "value"}\'`.',
   options: [],
   examples: [['peerband tools', 'What this machine can do through PeerBand']],
   run: (_parsed, ctx) => runTool(ctx, (credentials) => listTools(ctx, credentials)),
@@ -447,6 +447,7 @@ export const toolSpec: CommandSpec = {
   examples: [
     ['peerband tool list_machines', 'Same as peerband machines'],
     ['peerband tool get_agent_status \'{"agent_id": "herdr_1a2b…", "installation_id": "1f0c…"}\'', 'Any tool, any arguments'],
+    ['peerband tool send_note \'{"text": "Deploy finished", "installation_id": "1f0c…"}\'', 'A note to the owner about another machine you own'],
   ],
   async run(parsed, ctx) {
     const [name, json] = parsed.positionals;
