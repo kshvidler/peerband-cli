@@ -27,6 +27,8 @@ export type HerdrRunner = (args: string[], options?: { timeoutMs?: number }) => 
 export interface ExecOptions {
   timeoutMs?: number;
   env?: NodeJS.ProcessEnv;
+  /** Working folder for the program (default: this process's). */
+  cwd?: string;
   /** Streams output as it arrives (it is still collected in the result). */
   onStdout?: (text: string) => void;
   onStderr?: (text: string) => void;

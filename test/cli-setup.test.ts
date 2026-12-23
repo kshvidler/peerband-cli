@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { saveCredentials } from '../src/core/index.js';
@@ -88,6 +88,80 @@ describe('peerband skill', () => {
     const forced = await runCli(['skill', '--copy', '--force'], { env: envOf(e), overrides: { selfPath: SELF } });
     expect(forced.code).toBe(0);
     expect(await readFile(file, 'utf8')).toBe(await readFile(SHIPPED, 'utf8'));
+  });
+
+  /** The layout the skills CLI creates: the real folder in ~/.agents, linked from ~/.claude (a junction on Windows). */
+  async function linkedLayout(e: Env): Promise<{ shared: string; link: string }> {
+    const shared = join(e.home, '.agents', 'skills', 'peerband');
+    const link = join(e.home, '.claude', 'skills', 'peerband');
+    await mkdir(shared, { recursive: true });
+    await writeFile(join(shared, 'SKILL.md'), '# old version\n');
+    await writeFile(join(shared, 'notes.md'), 'mine\n');
+    await mkdir(dirname(link), { recursive: true });
+    await symlink(shared, link, 'junction');
+    return { shared, link };
+  }
+
+  it('updates a linked ~/.claude skill through its link instead of replacing the link', async () => {
+    const e = await dirs();
+    const { shared, link } = await linkedLayout(e);
+    const cli = skillsCli(e, { code: 1, stdout: '[{"name":"peerband","status":"failed","error":"PromptScript does not support global skill installation"}]' });
+    const r = await runCli(['skill'], { env: envOf(e), overrides: { exec: cli.exec, selfPath: SELF } });
+    expect(r.stderr).toBe('');
+    expect(r.code).toBe(0);
+    expect((await lstat(link)).isSymbolicLink()).toBe(true);
+    expect(await readFile(join(shared, 'SKILL.md'), 'utf8')).toBe(await readFile(SHIPPED, 'utf8'));
+    expect(await readFile(join(link, 'SKILL.md'), 'utf8')).toBe(await readFile(SHIPPED, 'utf8'));
+    expect(await readFile(join(shared, 'notes.md'), 'utf8')).toBe('mine\n');
+  });
+
+  it('follows a link to a folder outside ~/.agents and leaves a broken link alone', async () => {
+    const e = await dirs();
+    const elsewhere = join(e.home, 'my-skills', 'peerband');
+    await mkdir(elsewhere, { recursive: true });
+    const link = join(e.home, '.claude', 'skills', 'peerband');
+    await mkdir(dirname(link), { recursive: true });
+    await symlink(elsewhere, link, 'junction');
+    const first = await runCli(['skill', '--copy'], { env: envOf(e), overrides: { selfPath: SELF } });
+    expect(first.code).toBe(0);
+    expect((await lstat(link)).isSymbolicLink()).toBe(true);
+    expect(await readFile(join(elsewhere, 'SKILL.md'), 'utf8')).toBe(await readFile(SHIPPED, 'utf8'));
+
+    await rm(join(e.home, 'my-skills'), { recursive: true, force: true });
+    const second = await runCli(['skill', '--copy'], { env: envOf(e), overrides: { selfPath: SELF } });
+    expect(second.code).toBe(0);
+    expect((await lstat(link)).isSymbolicLink()).toBe(true);
+    expect(existsSync(join(e.home, '.agents', 'skills', 'peerband', 'SKILL.md'))).toBe(true);
+  });
+
+  it('keeps an edited skill behind a link unless --force is passed, and keeps the link', async () => {
+    const e = await dirs();
+    const { shared, link } = await linkedLayout(e);
+    await runCli(['skill', '--copy'], { env: envOf(e), overrides: { selfPath: SELF } });
+    await writeFile(join(link, 'SKILL.md'), '# my own rules\n');
+
+    const kept = await runCli(['skill', '--copy'], { env: envOf(e), overrides: { selfPath: SELF } });
+    expect(plain(kept.stdout)).toContain('Kept your own version of the PeerBand skill');
+    expect(await readFile(join(shared, 'SKILL.md'), 'utf8')).toBe('# my own rules\n');
+
+    const forced = await runCli(['skill', '--copy', '--force'], { env: envOf(e), overrides: { selfPath: SELF } });
+    expect(forced.code).toBe(0);
+    expect((await lstat(link)).isSymbolicLink()).toBe(true);
+    expect(await readFile(join(shared, 'SKILL.md'), 'utf8')).toBe(await readFile(SHIPPED, 'utf8'));
+  });
+
+  it('runs the skills CLI from an empty folder, so project-only agents in the current folder are not detected', async () => {
+    const e = await dirs();
+    let seen: { cwd?: string; entries?: string[] } = {};
+    const exec: ExecRunner = async (_file, _args, options) => {
+      seen = { cwd: options?.cwd, entries: options?.cwd ? await readdir(options.cwd) : undefined };
+      return { code: 1, stdout: '', stderr: 'boom' };
+    };
+    await runCli(['skill'], { env: envOf(e), overrides: { exec, selfPath: SELF } });
+    expect(seen.cwd).toBeTruthy();
+    expect(seen.cwd).not.toBe(process.cwd());
+    expect(seen.entries).toEqual([]);
+    expect(existsSync(seen.cwd!)).toBe(false);
   });
 
   it('--if-installed does nothing when the skill is not installed', async () => {

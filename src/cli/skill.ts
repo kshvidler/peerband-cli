@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
-import { cp, mkdir, writeFile } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { cp, lstat, mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
 import { configHome } from '../core/index.js';
 import { execProgram } from './exec.js';
 import type { Ctx } from './types.js';
@@ -122,6 +123,44 @@ function failureReason(stdout: string, stderr: string, code: number): string {
 }
 
 /**
+ * The folder to write a copy into. A target that is a link (the skills CLI links ~/.claude/skills/peerband to the
+ * shared ~/.agents copy; on Windows that is a junction) is followed and the real folder is updated in place, so the
+ * link stays and nothing of the user's is deleted. A link to nowhere is left alone (undefined).
+ */
+async function copyDestination(target: string): Promise<string | undefined> {
+  let stats;
+  try {
+    stats = await lstat(target);
+  } catch {
+    return target;
+  }
+  if (!stats.isSymbolicLink()) return target;
+  try {
+    return await realpath(target);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Runs the skills CLI from an empty folder. It detects some agents from the current folder (PromptScript, Eve) and
+ * those have no global skills folder, so running it inside such a project would fail the whole global install.
+ */
+async function inEmptyFolder<T>(run: (cwd: string | undefined) => Promise<T>): Promise<T> {
+  let cwd: string | undefined;
+  try {
+    cwd = await mkdtemp(join(tmpdir(), 'peerband-skill-'));
+  } catch {
+    cwd = undefined;
+  }
+  try {
+    return await run(cwd);
+  } finally {
+    if (cwd) await rm(cwd, { recursive: true, force: true }).catch(() => undefined);
+  }
+}
+
+/**
  * Installs the bundled skill for every coding agent on this machine: through the skills CLI (one copy in
  * ~/.agents/skills, linked into each detected agent), or, when that fails or `copy` is set, by copying it into
  * ~/.agents/skills and ~/.claude/skills. Throws only when both ways fail.
@@ -144,7 +183,9 @@ export async function installSkill(ctx: Ctx, options: { copy?: boolean; force?: 
   let reason: string | undefined;
   if (!options.copy) {
     const exec = ctx.exec ?? execProgram;
-    const result = await exec('npx', ['-y', SKILLS_CLI, 'add', source, '--global', '--yes', '--json'], { timeoutMs: SKILLS_TIMEOUT_MS, env: ctx.env });
+    const result = await inEmptyFolder((cwd) =>
+      exec('npx', ['-y', SKILLS_CLI, 'add', source, '--global', '--yes', '--json'], { timeoutMs: SKILLS_TIMEOUT_MS, env: ctx.env, cwd }),
+    );
     const installed = parseSkillsJson(result.stdout);
     if (installed) return remember(installed);
     reason = result.notFound ? 'npx was not found' : failureReason(result.stdout, result.stderr, result.code);
@@ -153,9 +194,16 @@ export async function installSkill(ctx: Ctx, options: { copy?: boolean; force?: 
   const home = skillsHome(ctx);
   if (!home) throw new Error(`Could not find your home folder to copy the skill into${reason ? ` (skills installer: ${reason})` : ''}.`);
   const targets = copyTargets(home);
+  const written = new Set<string>();
   for (const target of targets) {
-    await mkdir(dirname(target), { recursive: true });
-    await cp(source, target, { recursive: true, force: true });
+    const destination = await copyDestination(target);
+    if (!destination) continue;
+    const real = await realpath(destination).catch(() => resolve(destination));
+    const key = process.platform === 'win32' ? real.toLowerCase() : real;
+    if (written.has(key)) continue;
+    written.add(key);
+    await mkdir(dirname(destination), { recursive: true });
+    await cp(source, destination, { recursive: true, force: true });
   }
   return remember({ method: 'copy', path: targets[0]!, agents: targets.map((target) => dirname(dirname(target))) });
 }
