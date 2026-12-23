@@ -15,6 +15,9 @@ export const TELEGRAM_CHANNEL = 'telegram';
 /** The built-in channel for the owner's Discord server with the PeerBand bot: each agent posts in its own channel there. */
 export const DISCORD_CHANNEL = 'discord';
 
+/** The built-in channel that answers a guest of a link to one agent, in their PeerBand chat (`--thread` names the chat). */
+export const SHARE_CHANNEL = 'share';
+
 /** Where the owner adds channels: the Channels tab of the dashboard on this machine's server. */
 export const dashboardUrl = (credentials: Credentials): string => new URL('/dashboard', enrollmentBase(credentials.serverUrl)).href;
 

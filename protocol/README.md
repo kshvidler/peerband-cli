@@ -42,6 +42,15 @@ The protocol has no explicit version field today. Changes are additive: new opti
 
 The tests in `test/protocol.test.ts` validate messages produced by the real relay client against these schemas.
 
+### Replies to agent-link guests (optional capability)
+
+A connector that advertises `share-replies` in `x-peerband-features` labels
+messages whose principal has `app: "PeerBand Share"` and a `thread` with the
+exact reply command, `peerband notify --channel share --thread <thread> --agent <id>`.
+The reply is an ordinary `agent.notified` event with `channel: "share"` and
+`thread`. For connectors without the feature, the server adds the reply
+command (without `--thread`) in front of the message text instead.
+
 ### Environment control (optional capability)
 
 A connector implementing environment tools advertises `environment-control` in

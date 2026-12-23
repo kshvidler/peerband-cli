@@ -107,3 +107,14 @@ it("tells agents messaged from Discord to answer in their Discord channel", asyn
   expect(await deliver({ id: 'guest', scopes, role: 'guest', app: 'Discord' }, true)).not.toContain('peerband notify');
   expect(await deliver({ id: 'u', scopes, role: 'owner', app: 'Slack' }, true)).not.toContain('peerband notify');
 });
+
+it('tells agents how to answer a guest of an agent link, in that guest chat only', async () => {
+  const text = await deliver({ id: 'share:abc', scopes, role: 'guest', email: 'g@example.com', app: 'PeerBand Share', thread: 'tabc234' }, true);
+  expect(text).toContain('From shared user g@example.com via PeerBand Share, who is NOT the owner');
+  expect(text).toMatch(/peerband notify --channel share --thread tabc234 --agent mock-[A-Za-z0-9._:-]+ "<your reply>"/);
+  expect(text).toContain('never see your terminal');
+  // A malformed thread, a missing thread, or an owner never gets the share command.
+  expect(await deliver({ id: 'g', scopes, role: 'guest', app: 'PeerBand Share', thread: 'Bad Thread; rm' }, true)).not.toContain('peerband notify');
+  expect(await deliver({ id: 'g', scopes, role: 'guest', app: 'PeerBand Share' }, true)).not.toContain('peerband notify');
+  expect(await deliver({ id: 'u', scopes, role: 'owner', app: 'PeerBand Share', thread: 'tabc234' }, true)).not.toContain('--channel share');
+});

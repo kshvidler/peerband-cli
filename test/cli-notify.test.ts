@@ -160,6 +160,24 @@ describe('peerband notify --channel', () => {
     }
   });
 
+  it('answers a guest chat with --channel share --thread, and explains a missing share channel', async () => {
+    const share = { name: 'share', format: 'share', state: 'active', events: ['agent.notified'] };
+    const helper = await fakeHelper((request, socket) => socket.end(`${JSON.stringify({ ok: true, sent: true, agentId: request.agentId ?? null, eventId: 'e-2', channel: request.channel, thread: request.thread })}
+`));
+    try {
+      await login(helper.home);
+      const env = { PEERBAND_CONFIG_HOME: helper.home };
+      const sent = await runCli(['notify', '--json', '--channel', 'share', '--thread', 'tabc234', '--agent', 'a-1', 'Done'], { env, overrides: { fetch: channelServer({ body: { channels: [share] } }).fetch } });
+      expect(sent.code, sent.stderr).toBe(0);
+      expect(helper.received).toEqual([{ token: 'secret-token', command: 'notify-agent', text: 'Done', agentId: 'a-1', channel: 'share', thread: 'tabc234' }]);
+      const missing = await runCli(['notify', '--channel', 'share', 'x'], { env, overrides: { fetch: channelServer().fetch } });
+      expect(missing.code).toBe(1);
+      expect(missing.stderr).toContain('no active link to one of its agents');
+    } finally {
+      await helper.close();
+    }
+  });
+
   it('sends to a named Discord channel with --thread, and refuses relays that drop it', async () => {
     const discord = { name: 'discord', format: 'discord-bot', state: 'active', events: ['agent.notified'] };
     const echo = { value: true };
@@ -178,7 +196,7 @@ describe('peerband notify --channel', () => {
       expect(bad.stderr).toContain('is not a thread name');
       const noChannel = await runCli(['notify', '--thread', 'deploys', 'x'], { env, overrides: { fetch: server.fetch } });
       expect(noChannel.code).toBe(2);
-      expect(noChannel.stderr).toContain('--thread works with --channel discord only');
+      expect(noChannel.stderr).toContain('--thread works with --channel discord or --channel share only');
       echo.value = false;
       const old = await runCli(['notify', '--channel', 'discord', '--thread', 'deploys', 'x'], { env, overrides: { fetch: server.fetch } });
       expect(old.code).toBe(1);
@@ -306,7 +324,7 @@ describe('peerband notify through the real relay helper', () => {
       for (let attempt = 0; attempt < 50 && !frames.some((frame) => frame.name === 'agent.notified'); attempt++) await pause(50);
       const note = frames.find((frame) => frame.name === 'agent.notified')!;
       expect(note).toMatchObject({ eventId: reply.eventId, data: { agentId: reply.agentId, text: 'Build green, token=[REDACTED]', audience: 'owner' } });
-      expect(headers[0]).toBe('events,environment-control');
+      expect(headers[0]).toBe('events,environment-control,share-replies');
       // --channel goes through the supervisor and the connector, which echo it back.
       const channels = channelServer();
       const addressed = await runCli(['notify', '--json', '--channel', 'deploys', 'Release is live'], { env: { PEERBAND_CONFIG_HOME: home }, overrides: { fetch: channels.fetch } });
