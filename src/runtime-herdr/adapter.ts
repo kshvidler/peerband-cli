@@ -5,6 +5,7 @@ import { readFile, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { ConnectError, sanitizeOutput, type AgentLocation, type AgentRecord, type Capabilities, type OutputOptions, type OutputResult, type RuntimeAdapter, type RuntimeEventListener } from '../core/index.js';
+import { AgentIdStore } from '../core/agent-ids.js';
 import { HerdrEventBridge, type BridgeAgent, type HerdrEventBridgeOptions } from './events.js';
 import { HerdrSocketClient } from './socket-client.js';
 import { loadHerdrSchema, type ValidatedHerdrSchema } from './schema.js';
@@ -15,6 +16,8 @@ export interface HerdrAdapterOptions {
   binary?: string;
   machineId?: string;
   timeoutMs?: number;
+  /** File that keeps agent ids across connector restarts on the same Herdr server. */
+  agentIdsPath?: string;
   /** Test seams for the event stream. */
   events?: Omit<HerdrEventBridgeOptions, 'log'>;
 }
@@ -50,9 +53,11 @@ export class HerdrAdapter implements RuntimeAdapter {
   private listed = false;
   private records = new Map<string, AgentRecord>();
   private bridge?: HerdrEventBridge;
+  private readonly knownIds: AgentIdStore;
 
   constructor(options: HerdrAdapterOptions = {}) {
     this.options = options;
+    this.knownIds = new AgentIdStore(options.agentIdsPath);
     this.machineId = options.machineId ?? createHash('sha256').update(`${process.platform}:${process.env.COMPUTERNAME ?? process.env.HOSTNAME ?? 'local'}`).digest('hex').slice(0, 24);
   }
 
@@ -74,6 +79,10 @@ export class HerdrAdapter implements RuntimeAdapter {
     const reconnected = marker !== undefined && this.endpointMarker !== undefined && marker !== this.endpointMarker;
     if (marker !== undefined) this.endpointMarker = marker;
     if (reconnected) for (const previous of this.current.values()) this.retired.add(previous.id);
+    // Ids survive a connector restart only on the same Herdr server process (same endpoint marker): terminal ids
+    // are only unique within one server, and a restored agent session is a new process, so a new server mints new ids.
+    const scope = marker !== undefined && !reconnected ? AgentIdStore.scope('herdr', marker) : undefined;
+    if (scope) await this.knownIds.load();
     const previousTargets = [...this.current.values()];
     const next = new Map<string, LiveTarget>();
     const nextIds = new Set<string>();
@@ -83,13 +92,18 @@ export class HerdrAdapter implements RuntimeAdapter {
       if (!isAgent(raw)) throw this.schemaMismatch('agent.list contained an invalid agent record');
       const fingerprint = identityFingerprint(raw);
       const previous = !reconnected ? previousTargets.find((item) => item.fingerprint === fingerprint) : undefined;
-      const id = previous?.id ?? `herdr_${randomUUID()}`;
+      const remembered = scope ? this.knownIds.lookup(scope, fingerprint) : undefined;
+      const reusable = remembered !== undefined && !this.retired.has(remembered) && !nextIds.has(remembered) ? remembered : undefined;
+      const id = previous?.id ?? reusable ?? `herdr_${randomUUID()}`;
       const live = { id, fingerprint, agent: raw };
       next.set(raw.pane_id, live);
       nextIds.add(id);
       records.push(toRecord(live, this.machineId, promptTarget(raw, rawAgents) !== undefined, layout));
     }
     for (const previous of previousTargets) if (!nextIds.has(previous.id)) this.retired.add(previous.id);
+    // Remembered ids whose occupant is gone stay retired, so they report stale_target and are never revived.
+    for (const id of this.knownIds.ids()) if (!nextIds.has(id)) this.retired.add(id);
+    if (scope) void this.knownIds.remember(scope, [...next.values()].map(({ fingerprint, id }) => ({ fingerprint, id })));
     const idsChanged = this.listed && (nextIds.size !== previousTargets.length || previousTargets.some((item) => !nextIds.has(item.id)));
     // A moved pane or a renamed/reordered space or tab changes how clients group the list.
     const layoutChanged = this.listed && records.some((record) => {

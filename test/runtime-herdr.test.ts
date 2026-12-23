@@ -3,7 +3,7 @@ import { once } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { HerdrAdapter, HerdrSocketClient, loadHerdrSchema } from '../src/runtime-herdr/index.js';
@@ -12,10 +12,12 @@ const fixture = fileURLToPath(new URL('../src/runtime-herdr/fixtures/herdr-api-0
 const servers: Server[] = [];
 const clients: HerdrSocketClient[] = [];
 const socketPaths: string[] = [];
+const markerFiles: string[] = [];
 
 afterEach(async () => {
   await Promise.all(clients.splice(0).map((client) => client.close()));
   await Promise.all(servers.splice(0).map((server) => new Promise<void>((resolve) => server.close(() => resolve()))));
+  await Promise.all(markerFiles.splice(0).map((path) => rm(path, { force: true })));
   if (process.platform !== 'win32') await Promise.all(socketPaths.splice(0).map((path) => rm(path, { force: true }).catch(() => undefined)));
 });
 
@@ -221,6 +223,77 @@ describe('Herdr adapter identity and write policy', () => {
     await adapter.close();
   });
 
+  it('keeps agent ids across a connector restart on the same Herdr server only', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'peerband-ids-'));
+    const agentIdsPath = join(dir, 'herdr-agent-ids.json');
+    let agents: Record<string, unknown>[] = [
+      { ...agentInfo('term_a'), agent_session: { source: 'herdr:claude', agent: 'claude', kind: 'id', value: 'session-1' } },
+      { ...agentInfo('term_b'), pane_id: 'workspace-1-2', name: 'other' },
+    ];
+    const handler = (socket: import('node:net').Socket) => respond(socket, (request) => {
+      if (request.method === 'ping') return { type: 'pong', version: '0.9.3', protocol: 22 };
+      if (request.method === 'agent.list') return { type: 'agent_list', agents };
+      return { type: 'agent_info', agent: agents[0] };
+    });
+    const server = await herdrEndpoint('server-1', handler);
+    const listIds = async (socketPath: string) => {
+      const adapter = new HerdrAdapter({ schemaPath: fixture, socketPath, machineId: 'test-machine', agentIdsPath });
+      try {
+        const listed = await adapter.listAgents();
+        // Let the best-effort save finish before the next "restart".
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        return { adapter, ids: Object.fromEntries(listed.map((agent, index) => [`workspace-1-${index + 1}`, agent.id])) };
+      } finally { await adapter.close(); }
+    };
+    try {
+      const first = (await listIds(server.socketPath)).ids;
+      expect(Object.keys(first)).toHaveLength(2);
+      const saved = await readFile(agentIdsPath, 'utf8');
+      expect(saved).not.toContain('server-1');
+      expect(saved).not.toContain('term_a');
+
+      // Restart on the same server: the same occupants keep their ids.
+      expect((await listIds(server.socketPath)).ids).toEqual(first);
+
+      // A different occupant in the same pane gets a new id, and the old one stays retired.
+      agents = [{ ...agents[0]!, terminal_id: 'term_c' }, agents[1]!];
+      const replaced = await listIds(server.socketPath);
+      expect(replaced.ids['workspace-1-1']).not.toBe(first['workspace-1-1']);
+      expect(replaced.ids['workspace-1-2']).toBe(first['workspace-1-2']);
+
+      // A restarted Herdr server (new endpoint marker) mints new ids even for the same terminal and agent session.
+      agents = [{ ...agents[0]!, terminal_id: 'term_a' }, agents[1]!];
+      const restarted = await herdrEndpoint('server-2', handler);
+      const fresh = (await listIds(restarted.socketPath)).ids;
+      expect(fresh['workspace-1-1']).not.toBe(first['workspace-1-1']);
+      expect(fresh['workspace-1-2']).not.toBe(first['workspace-1-2']);
+    } finally { await rm(dir, { recursive: true, force: true }); }
+  });
+
+  it('retires remembered ids whose occupant is gone after a restart', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'peerband-ids-'));
+    const agentIdsPath = join(dir, 'herdr-agent-ids.json');
+    let agents: Record<string, unknown>[] = [agentInfo('term_a')];
+    const server = await herdrEndpoint('server-1', (socket) => respond(socket, (request) => {
+      if (request.method === 'ping') return { type: 'pong', version: '0.9.3', protocol: 22 };
+      return { type: 'agent_list', agents };
+    }));
+    try {
+      const first = new HerdrAdapter({ schemaPath: fixture, socketPath: server.socketPath, agentIdsPath });
+      const [gone] = await first.listAgents();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      await first.close();
+      agents = [];
+      const second = new HerdrAdapter({ schemaPath: fixture, socketPath: server.socketPath, agentIdsPath });
+      await expect(second.getAgent(gone!.id)).rejects.toMatchObject({ code: 'stale_target' });
+      // It is never handed to the occupant that appears later in the same pane.
+      agents = [agentInfo('term_z')];
+      expect((await second.listAgents())[0]!.id).not.toBe(gone!.id);
+      await second.close();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    } finally { await rm(dir, { recursive: true, force: true }); }
+  });
+
   it('rejects prompts for blocked agents with an explicit status error', async () => {
     const { socketPath } = await fakeSocket((socket) => respond(socket, (request) => request.method === 'ping'
       ? { type: 'pong', version: '0.9.3', protocol: 22 }
@@ -318,4 +391,17 @@ function agentInfo(terminalId: string, status = 'working'): Record<string, unkno
     name: 'Coding task',
     cwd: 'C:/repo',
   };
+}
+
+/** A Herdr endpoint with its own marker: on Windows the socket file holds the marker and names the pipe; elsewhere the socket's device and inode are the marker. */
+async function herdrEndpoint(marker: string, onConnection: (socket: import('node:net').Socket) => void): Promise<{ socketPath: string }> {
+  if (process.platform !== 'win32') return fakeSocket(onConnection);
+  const socketPath = join(tmpdir(), `herdr-${randomUUID()}.sock`);
+  await writeFile(socketPath, marker, 'utf8');
+  markerFiles.push(socketPath);
+  const server = createServer(onConnection);
+  servers.push(server);
+  server.listen(`\\\\.\\pipe\\${socketPath}`);
+  await once(server, 'listening');
+  return { socketPath };
 }
