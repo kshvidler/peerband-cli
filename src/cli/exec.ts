@@ -20,8 +20,8 @@ export const execProgram: ExecRunner = (file, args, options = {}) =>
     let child: ChildProcess;
     try {
       child = viaShell
-        ? spawn([file, ...args].map(cmdQuote).join(' '), { shell: true, env: options.env ?? process.env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
-        : spawn(file, args, { env: options.env ?? process.env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], shell: false });
+        ? spawn([file, ...args].map(cmdQuote).join(' '), { shell: true, cwd: options.cwd, env: options.env ?? process.env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
+        : spawn(file, args, { cwd: options.cwd, env: options.env ?? process.env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], shell: false });
     } catch (error) {
       resolve({ code: 1, stdout: '', stderr: (error as Error).message });
       return;
