@@ -5,6 +5,7 @@ import { ControlUnavailable, requestNotify } from '../control.js';
 import { sanitize, symbols } from '../output.js';
 import { CliError, type CommandSpec, type Ctx, UsageError } from '../types.js';
 import { DISCORD_CHANNEL, dashboardUrl, fetchChannels, SHARE_CHANNEL, stateLabel, TELEGRAM_CHANNEL } from './channels.js';
+import { AGENT_TOKEN_ENV, loadAgent, notifyAsAgent, replyTo } from './inbox.js';
 import { requireCredentials } from './shared.js';
 
 const PANE_ID = /^[A-Za-z0-9._:-]{1,128}$/;
@@ -75,7 +76,11 @@ export async function notify(text: string, json: boolean, ctx: Ctx, channel?: st
   if (text.trim().length === 0 && attach.length === 0) throw new UsageError('The note is empty.', 'Pass a short note, for example `peerband notify "Migration finished, 3 tests failing"`.');
   if (codePoints(text) > NOTE_MAX_CHARS) throw new UsageError(`The note is ${codePoints(text)} characters; the limit is ${NOTE_MAX_CHARS}.`, 'Shorten it to the result or the decision you need; leave details in a file or the agent output.');
   if (agent !== undefined && (agent.length < 1 || agent.length > 256 || /[\x00-\x1f\x7f]/.test(agent))) throw new UsageError('Invalid agent id.', 'Use the exact agent id in the relayed reply instructions.');
+  // A standalone agent (PEERBAND_AGENT_TOKEN, e.g. in CI) sends its notes itself; no relay is involved.
+  const standalone = attach.length === 0 && thread === undefined && agent === undefined ? await loadAgent(ctx).catch(() => undefined) : undefined;
+  if (standalone && ctx.env[AGENT_TOKEN_ENV]) return notifyAsAgent(ctx, standalone, text, channel, json);
   const local = await checkFiles(attach);
+  if (channel !== undefined && standalone && !(await requireCredentials(ctx).then(() => true, () => false))) return notifyAsAgent(ctx, standalone, text, channel, json);
   if (channel !== undefined) await checkChannel(channel, ctx);
   const paneId = callingPane(ctx.env);
   // Files are uploaded first (straight to PeerBand's file storage); the note then carries their ids.
@@ -106,6 +111,8 @@ export async function notify(text: string, json: boolean, ctx: Ctx, channel?: st
       throw new CliError(agent !== undefined ? 'The relay closed before confirming the explicit-agent notification. It may need an update; delivery is unconfirmed.' : 'The running relay does not support notes yet.', 'Run `peerband update` to update the CLI and the Herdr plugin, which restarts the relay.');
     }
     if (error instanceof ControlUnavailable && error.reason === 'timeout') throw new CliError('The relay did not answer in time; the note may not have been sent.', 'Check `peerband status`.');
+    // No relay here, but this machine is a registered standalone agent: send the note as that agent.
+    if (standalone) return notifyAsAgent(ctx, standalone, text, channel, json);
     throw new CliError('No PeerBand relay is running on this machine.', START_RELAY);
   }
   if (typeof reply.error === 'string') {
@@ -167,12 +174,13 @@ export async function notify(text: string, json: boolean, ctx: Ctx, channel?: st
 export const spec: CommandSpec = {
   name: 'notify',
   summary: 'Send a short note from an agent to the machine owner',
-  usage: 'peerband notify "<text>" [--attach PATH]... [--channel NAME [--thread NAME]] [--agent ID] [--json]',
+  usage: 'peerband notify "<text>" [--attach PATH]... [--channel NAME [--thread NAME]] [--agent ID] [--reply-to MSG_ID] [--json]',
   description:
     "Sends a short note (1 to 1024 characters) through the running relay to the owner of this machine, for example when a long task finished or an agent is blocked on a decision. Run it from inside a Herdr pane and the note names the agent in that pane. The note goes to the owner only, never to people this machine is shared with. Control characters are removed and likely secrets are redacted (best effort), but do not put credentials or personal data in notes.\n\nWithout --channel the note goes to the PeerBand dashboard, to every owner webhook that takes notes and, once the owner has connected Telegram, to their Telegram chat with the PeerBand bot (unless they turned notes off there). With --channel NAME it still appears in the dashboard (marked with the channel name), but only that one channel receives it: `telegram` for the owner's Telegram (even with notes turned off there), `discord` for the agent's own channel in the owner's Discord server, or a webhook such as a Slack channel; see `peerband channels`. With `--channel discord --thread NAME` the note goes to the Discord channel with that name instead (PeerBand creates it under the PeerBand category the first time), for example a shared #deploys channel. `--channel share --thread ID` answers a guest who chats with you through a PeerBand link to this agent; the relayed message gives the exact command. The channel is checked first: an unknown or inactive channel is an error and nothing is sent.\n\nWith --attach (up to 5 times) the note carries files, such as a screenshot or a report. They are uploaded to PeerBand's file storage first, then the note is sent. The owner sees them in the dashboard, in Telegram (as photos and files where Telegram takes them, otherwise as download links) and as links in webhooks; the AI Concierge can open images, PDFs and text files. Files are kept for 30 days; their links stop working when the owner deletes them. The note text is optional with files. Files are not checked for secrets: attach only what the owner should see.",
   options: [
     { name: 'channel', type: 'string', valueName: 'NAME', description: 'Deliver the note to this one channel (`telegram`, or a webhook name) instead of everywhere notes go; it still shows in the dashboard (see `peerband channels`).' },
     { name: 'thread', type: 'string', valueName: 'NAME', description: 'With `--channel discord`: post in the Discord channel with this name (created when needed) instead of the agent\'s own channel. With `--channel share`: the guest chat to answer, as given in the relayed message.' },
+    { name: 'reply-to', type: 'string', valueName: 'MSG_ID', description: 'Standalone agents: answer this inbox message (the same as `peerband reply MSG_ID`).' },
     { name: 'agent', type: 'string', valueName: 'ID', description: 'Use this exact current agent id instead of inferring it from the calling pane. Fails if the id is stale or disallowed.' },
     { name: 'attach', type: 'string', valueName: 'PATH', multiple: true, description: 'Send a file with the note (repeat for up to 5 files). Needs `peerband login`.' },
     { name: 'json', type: 'boolean', description: 'Print a machine-readable result: {sent, agentId, eventId}, plus channel with --channel and attachments (id, name, size, url) with --attach.' },
@@ -192,11 +200,19 @@ export const spec: CommandSpec = {
   ],
   notes: [
     'Needs the relay (`peerband relay`) to be running and connected; nothing is queued while it is offline.',
+    'A standalone agent (`peerband agent register`, or PEERBAND_AGENT_TOKEN in CI) needs no relay: without one, the note goes out as that agent. Files and --thread need the relay.',
     '--channel and --attach also need `peerband login`: the channel is checked, and files are uploaded, before the note is sent.',
     'Several words without quotes are joined with spaces.',
   ],
   async run(parsed, ctx) {
     const attach = strs(parsed, 'attach');
+    const replyId = str(parsed, 'reply-to');
+    if (replyId !== undefined) {
+      if (attach.length || str(parsed, 'channel') !== undefined || str(parsed, 'thread') !== undefined || str(parsed, 'agent') !== undefined) {
+        throw new UsageError('--reply-to goes back where the message came from; it takes no --channel, --thread, --agent or --attach.', 'Usage: peerband notify --reply-to MSG_ID "<text>"');
+      }
+      return replyTo(ctx, replyId, parsed.positionals.join(' '), flag(parsed, 'json'));
+    }
     if (parsed.positionals.length === 0 && attach.length === 0) throw new UsageError('Missing the note text.', 'Usage: peerband notify "<text>"');
     return notify(parsed.positionals.join(' '), flag(parsed, 'json'), ctx, str(parsed, 'channel'), str(parsed, 'agent'), attach, str(parsed, 'thread'));
   },

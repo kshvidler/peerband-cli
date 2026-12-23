@@ -155,6 +155,7 @@ export async function askAgent(ctx: Ctx, credentials: Credentials, args: ToolArg
   const result = await callTool(ctx, credentials, 'ask_agent', { ...args, ...(first !== undefined ? { timeout_seconds: first } : {}) }, ((first ?? 45) + 30) * 1000);
   if (total === undefined || total <= SERVER_WAIT_CAP || result.reason !== 'timeout') return result;
   const deadline = started + total * 1000;
+  if (result.runtime === 'standalone') return askStandalone(ctx, credentials, args, result, started, deadline);
   const target: ToolArgs = { agent_id: args.agent_id, installation_id: result.installation_id ?? args.installation_id };
   const left = () => Math.floor((deadline - now(ctx)) / 1000);
   let began = result.started_working === true;
@@ -183,6 +184,21 @@ export async function askAgent(ctx: Ctx, credentials: Credentials, args: ToolArg
 }
 
 const elapsed = (ctx: Ctx, started: number) => Math.round((now(ctx) - started) / 100) / 10;
+
+/**
+ * A standalone agent finishes an ask by replying to the message. Asking again with the same idempotency key never
+ * stores the message twice and returns the reply once there is one, so the CLI keeps asking until then.
+ */
+async function askStandalone(ctx: Ctx, credentials: Credentials, args: ToolArgs, first: ToolResult, started: number, deadline: number): Promise<ToolResult> {
+  let result = first;
+  const target = { ...args, installation_id: first.installation_id ?? args.installation_id };
+  while (result.reason === 'timeout' && now(ctx) < deadline - 1000) {
+    const slice = Math.min(SERVER_WAIT_CAP, Math.max(1, Math.ceil((deadline - now(ctx)) / 1000)));
+    result = await callTool(ctx, credentials, 'ask_agent', { ...target, timeout_seconds: slice }, (slice + 30) * 1000);
+    if (typeof result.waited_seconds === 'number' && result.waited_seconds < 1 && result.reason === 'timeout') await sleepFor(ctx, 1000);
+  }
+  return { ...result, waited_seconds: elapsed(ctx, started) };
+}
 
 async function finish(ctx: Ctx, credentials: Credentials, first: ToolResult, target: ToolArgs, reason: string, status: unknown, began: boolean, started: number, lines?: number): Promise<ToolResult> {
   const out: ToolResult = { ...first, reason, status, started_working: began, waited_seconds: elapsed(ctx, started) };

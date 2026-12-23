@@ -1,6 +1,7 @@
 import { flag, str } from '../args.js';
 import { sanitize } from '../output.js';
 import { type CommandSpec, type Ctx, type OptionSpec, type Parsed, UsageError } from '../types.js';
+import { isAgentStatus, registerAgent, setAgentStatus, unregisterAgent } from './inbox.js';
 import { requireCredentials } from './shared.js';
 import { askAgent, callTool, installationArg, listTools, MAX_WAIT, newKey, runTool, type ToolArgs, ToolError, waitForAgent } from './tools.js';
 
@@ -114,12 +115,18 @@ const AGENT_USAGE = {
   wait: 'peerband agent wait AGENT_ID [--until idle,blocked,done] [--timeout SECONDS]',
   ask: 'peerband agent ask AGENT_ID "<message>" [--timeout SECONDS] [--output-lines N] [--key KEY]',
 } as const;
+/** Standalone agents (no Herdr): this machine or CI job registers itself and answers its own inbox. */
+const SELF_USAGE = {
+  register: 'peerband agent register --name NAME [--description TEXT] [--print-token] [--force]',
+  unregister: 'peerband agent unregister',
+  status: 'peerband agent status idle|working|blocked|done',
+} as const;
 type AgentAction = keyof typeof AGENT_USAGE;
 
 export const agentSpec: CommandSpec = {
   name: 'agent',
   summary: 'Check, read, message, wait for or ask one agent (agent tools)',
-  usage: 'peerband agent <status|output|send|wait|ask> AGENT_ID [...] [--installation ID | --here]',
+  usage: 'peerband agent <status|output|send|wait|ask> AGENT_ID [...] [--installation ID | --here] | peerband agent <register|unregister|status STATUS>',
   description: [
     'Works with one coding agent, by its agent id from `peerband agents`, on any machine of the account or shared with it. Each action is one PeerBand MCP tool, with the same arguments and the same JSON result:',
     '',
@@ -137,6 +144,17 @@ export const agentSpec: CommandSpec = {
     'Waits and asks use the live event stream, never polling. Up to 50 seconds is one call; with a longer --timeout (up to 3600) the CLI keeps waiting with more calls, like an MCP task. Finished or idle does not prove the work succeeded.',
     '',
     'Messages need message access: your own machines, or a share that allows messages, on a machine that has not turned messages off. The agent sees a first line saying the message came from your user through the PeerBand CLI.',
+    '',
+    'Standalone agents need no Herdr and no relay: any terminal session, CI job or script can be one.',
+    '',
+    `  ${SELF_USAGE.register}`,
+    '      Registers this agent under the logged-in account and stores its own token here (agent.json). With --print-token the token is printed instead, for a CI secret (PEERBAND_AGENT_TOKEN). Messages to it wait in its inbox: `peerband inbox` reads them and `peerband reply` answers.',
+    `  ${SELF_USAGE.unregister}`,
+    '      Removes this standalone agent: its token stops working and its inbox is deleted.',
+    `  ${SELF_USAGE.status}`,
+    '      Sets the status others see in `peerband agents` and the dashboard, for example working while on a task.',
+    '',
+    'Standalone agents are listed with runtime "standalone"; send to them, ask them and wait for them by their sa_ id like any agent. ask_agent finishes when the agent replies to that message.',
   ].join('\n'),
   options: [
     INSTALLATION, HERE,
@@ -148,6 +166,11 @@ export const agentSpec: CommandSpec = {
     { name: 'timeout', type: 'string', valueName: 'SECONDS', description: `wait/ask: how long to wait (1 to ${MAX_WAIT}; default 30 for wait, 45 for ask).` },
     { name: 'output-lines', type: 'string', valueName: 'N', description: "ask: return the last N lines of the agent's reply (0 to 200)." },
     KEY,
+    { name: 'name', type: 'string', valueName: 'NAME', description: 'register: the standalone agent\'s name (unique in the account).' },
+    { name: 'description', type: 'string', valueName: 'TEXT', description: 'register: what the agent is for (up to 280 characters).' },
+    { name: 'print-token', type: 'boolean', description: 'register: print the token for a CI secret instead of storing it.' },
+    { name: 'force', type: 'boolean', description: 'register: replace the standalone agent stored on this machine.' },
+    { name: 'json', type: 'boolean', description: 'register/unregister/status: print JSON.' },
   ],
   positionals: { name: 'action', max: 66 },
   examples: [
@@ -156,6 +179,8 @@ export const agentSpec: CommandSpec = {
     ['peerband agent ask herdr_1a2b… "Run the test suite and summarise failures" --timeout 900 --output-lines 60', 'Hand work to another agent and read its answer'],
     ['peerband agent send herdr_1a2b… "Also update the changelog" --installation 1f0c…', 'Send a follow-up to an agent on another machine'],
     ['peerband agent wait herdr_1a2b… --until idle,blocked --timeout 600', 'Wait for it to stop'],
+    ['peerband agent register --name nightly-ci --print-token', 'Make a CI job a standalone agent'],
+    ['peerband agent status working', 'Tell others this standalone agent is busy'],
   ],
   notes: [
     'Needs `peerband login`; the relay does not have to be running on this machine, but it must be on the target machine.',
@@ -164,8 +189,19 @@ export const agentSpec: CommandSpec = {
   ],
   async run(parsed, ctx) {
     const [action, id, ...rest] = parsed.positionals;
-    if (action === undefined) throw new UsageError('Missing the action.', 'Use one of: status, output, send, wait, ask. Run `peerband agent --help`.');
-    if (!(action in AGENT_USAGE)) throw new UsageError(`Unknown agent action "${sanitize(action)}".`, 'Use one of: status, output, send, wait, ask.');
+    if (action === undefined) throw new UsageError('Missing the action.', 'Use one of: status, output, send, wait, ask, register, unregister. Run `peerband agent --help`.');
+    const json = flag(parsed, 'json');
+    if (action === 'register') {
+      if (id !== undefined) throw new UsageError(`Unexpected argument "${sanitize(id)}".`, `Usage: ${SELF_USAGE.register}`);
+      return registerAgent(ctx, str(parsed, 'name'), str(parsed, 'description'), { printToken: flag(parsed, 'print-token'), force: flag(parsed, 'force'), json });
+    }
+    if (action === 'unregister') {
+      if (id !== undefined) throw new UsageError(`Unexpected argument "${sanitize(id)}".`, `Usage: ${SELF_USAGE.unregister}`);
+      return unregisterAgent(ctx, json);
+    }
+    // `agent status working`: this standalone agent's own status (agent ids are never a bare status word).
+    if (action === 'status' && isAgentStatus(id) && !rest.length) return setAgentStatus(ctx, id, json);
+    if (!(action in AGENT_USAGE)) throw new UsageError(`Unknown agent action "${sanitize(action)}".`, 'Use one of: status, output, send, wait, ask, register, unregister.');
     const usage = AGENT_USAGE[action as AgentAction];
     const agent = agentId(id, usage);
     const target: ToolArgs = { ...(await where(ctx, parsed)), agent_id: agent };

@@ -216,6 +216,9 @@ How it works:
 | `peerband skill` | Install or update the PeerBand agent skill for every coding agent on this machine (through `npx skills add`, falling back to a copy). Keeps a skill you edited unless `--force`; `--copy` skips npx |
 | `peerband share` | Create a single-use invite link that shares this machine with another PeerBand user (read only; `--message` also allows messages; `--expires DAYS`, default 7). `share list` shows who has access and unused links; `share revoke ID` removes access or cancels a link |
 | `peerband notify "<text>"` | From inside a Herdr pane or a herdr-core terminal: send the machine owner a short note (1 to 1024 characters) through the running relay, for example when a long task finished or an agent is blocked on a decision. The note names the agent in that pane. `--channel NAME` sends it to one of your channels instead, such as `telegram` (see below). `--attach PATH` (up to 5 times) sends files with it, such as a screenshot or a report. `--json` for machine-readable output |
+| `peerband agent register --name NAME` | Make this terminal session, CI job or script a standalone agent: no Herdr or relay needed. Messages to it wait in its inbox. `--description TEXT`, `--print-token` (print the token for a CI secret instead of storing it), `--force`. `agent unregister` removes it; `agent status idle\|working\|blocked\|done` sets its status. See [Standalone agents](#standalone-agents-no-herdr) |
+| `peerband inbox` | Standalone agents: print unread messages and mark them read. `--watch` keeps waiting for new ones, `--all` includes read ones, `--no-ack`, `--json` |
+| `peerband reply MSG_ID "<text>"` | Standalone agents: answer an inbox message; the reply goes back where the message came from (Telegram, Discord or the dashboard). `-` reads the text from standard input |
 | `peerband channels` | List the channels this machine can send notes to (name, format, state). `--json` for machine-readable output |
 | `peerband events` | Stream a machine's agent events live: status changes, agent list changes, notes (owner only) and the machine going online or offline. This machine by default; `--installation ID` for another one you own or that is shared with you. Reconnects by itself. `--json` prints one JSON object per line; `--count N` stops after N events |
 | `peerband machines`, `agents`, `agent`, `request`, `env`, `concierge`, `tools`, `tool` | The PeerBand MCP tools as commands; see [The same tools from the CLI](#the-same-tools-from-the-cli) |
@@ -328,6 +331,31 @@ peerband notify --channel discord --thread deploys "Release 2.3 is live"
 ```
 
 `peerband notify --channel` first checks with PeerBand that the channel exists for this machine and is active, so a typo or a paused webhook is an error and nothing is sent. `peerband channels` never shows webhook URLs or secrets. Channels need a PeerBand server and a relay that support them: an older server answers "doesn't support channels yet", and an older relay is reported with a hint to run `peerband update`.
+
+## Standalone agents (no Herdr)
+
+Any agent can be reachable through PeerBand without Herdr or a relay: a terminal session, a CI job, a script. Register it once on a logged-in machine:
+
+```sh
+peerband agent register --name nightly-ci --description "Nightly checks"
+```
+
+It shows up in `peerband agents`, MCP clients and the dashboard with `runtime: "standalone"` and an `sa_` id. Messages sent to it (from an MCP client, the dashboard, Telegram or Discord) wait in its inbox for 7 days:
+
+```sh
+peerband inbox                 # unread messages, then marked read
+peerband inbox --watch --json  # one JSON object per new message
+peerband reply msg_3Fq… "All 41 checks pass"
+peerband agent status working  # what others see in agent lists
+```
+
+The sender's receipt shows `delivered` when the message is stored and `read` once the agent fetched it. `ask_agent` on a standalone agent finishes when it replies to that message. Without a relay, `peerband notify` sends notes as the standalone agent.
+
+For CI, print a token instead of storing it, keep it as a secret, and set it as `PEERBAND_AGENT_TOKEN` (plus `PEERBAND_SERVER` if you don't use peerband.com). That token can only read and answer this agent's inbox, send its notes and set its status. `peerband agent unregister`, or Remove in the dashboard, revokes it and deletes the inbox.
+
+```sh
+peerband agent register --name nightly-ci --print-token
+```
 
 ## Agent skill
 
