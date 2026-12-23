@@ -1,3 +1,6 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { ConnectorCore, ConnectorEvents, parseConnectorConfig, type RuntimeEvent } from '../src/core/index.js';
 import { callingPane } from '../src/cli/commands/notify.js';
@@ -83,6 +86,35 @@ describe('HerdrCoreAdapter', () => {
     expect(after!.id).not.toBe(before!.id);
     await expect(adapter.getAgent(before!.id)).rejects.toMatchObject({ code: 'stale_target' });
     await expect(adapter.getAgent('hc_unknown')).rejects.toMatchObject({ code: 'agent_not_found' });
+  });
+
+  it('keeps agent ids across a connector restart on the same core only', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'peerband-hc-ids-'));
+    const agentIdsPath = join(dir, 'herdr-core-agent-ids.json');
+    const core = new FakeCore();
+    core.terminals = [claude(), claude({ address: 't2', name: 'second' })];
+    const restart = async () => {
+      const adapter = new HerdrCoreAdapter({ streamFactory: core.factory, machineId: 'machine-1', agentIdsPath });
+      adapters.push(adapter);
+      const ids = (await adapter.listAgents()).map((agent) => agent.id);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      await adapter.close();
+      return { adapter, ids };
+    };
+    try {
+      const first = (await restart()).ids;
+      expect((await restart()).ids).toEqual(first);
+      // A restarted program in the same terminal is a new occupant.
+      core.terminals[0]!.pid = 9999;
+      const replaced = (await restart()).ids;
+      expect(replaced[0]).not.toBe(first[0]);
+      expect(replaced[1]).toBe(first[1]);
+      // A different core reuses addresses: nothing carries over.
+      core.coreId = 'core-2';
+      const other = (await restart()).ids;
+      expect(other).not.toContain(first[1]);
+      expect(other).not.toContain(replaced[0]);
+    } finally { await rm(dir, { recursive: true, force: true }); }
   });
 
   it('retires every handle when a different core answers', async () => {

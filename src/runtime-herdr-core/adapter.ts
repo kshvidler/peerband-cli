@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { ConnectError, sanitizeOutput, type AgentRecord, type AgentStatus, type Capabilities, type OutputOptions, type OutputResult, type RuntimeAdapter, type RuntimeEvent, type RuntimeEventListener } from '../core/index.js';
+import { AgentIdStore } from '../core/agent-ids.js';
 import type { EnvironmentResult } from '../core/environment.js';
 import { BACKGROUND_SPACE_ID, BACKGROUND_SPACE_LABEL, BACKGROUND_TAB_ID, BACKGROUND_TAB_LABEL, cleanLabel, emptyLayout, LAYOUT_DOC, LOCAL_ADDRESS, parseLayout, type CoreLayout } from './layout.js';
 import { attachOnlyStream, CoreConnection, CoreRpcClient, CoreRpcError, resolveCoreBinary, spawnCoreStream, type CoreNotification, type CoreStreamFactory } from './rpc.js';
@@ -13,6 +14,8 @@ export interface HerdrCoreAdapterOptions {
   streamFactory?: CoreStreamFactory;
   /** Only use a core that is already running, never start one (the combined Herdr + herdr-core relay). */
   attachOnly?: boolean;
+  /** File that keeps agent ids across connector restarts on the same core. */
+  agentIdsPath?: string;
   /** Test seams for the event stream. */
   sleep?: (ms: number) => Promise<void>;
   settleMs?: number;
@@ -81,6 +84,8 @@ export class HerdrCoreAdapter implements RuntimeAdapter {
   private readonly settleMs: number;
   private readonly nudgeMs: number;
   private methods = new Set<string>();
+  private reportsCoreId = false;
+  private readonly knownIds: AgentIdStore;
 
   constructor(private readonly options: HerdrCoreAdapterOptions = {}) {
     const binary = resolveCoreBinary(options.binary);
@@ -95,6 +100,7 @@ export class HerdrCoreAdapter implements RuntimeAdapter {
     }));
     this.settleMs = options.settleMs ?? 150;
     this.nudgeMs = options.nudgeMs ?? 400;
+    this.knownIds = new AgentIdStore(options.agentIdsPath);
   }
 
   getCapabilities(): Capabilities {
@@ -121,17 +127,27 @@ export class HerdrCoreAdapter implements RuntimeAdapter {
     const previousRecords = this.records;
     const next = new Map<string, LiveTarget>();
     const records: AgentRecord[] = [];
+    // The fingerprint covers core id, address, start time and pid, so a remembered id is reused across connector
+    // restarts only for the same program in the same terminal of the same core. Without a core id, nothing is kept.
+    const scope = this.reportsCoreId && !reconnected ? AgentIdStore.scope('herdr-core', coreId) : undefined;
+    if (scope) await this.knownIds.load();
+    const ids = new Set<string>();
     this.terminals = terminals.filter(isTerminal).filter((terminal) => LOCAL_ADDRESS.test(terminal.address) && terminal.state === 'live');
     for (const terminal of this.terminals) {
       if (!isAgent(terminal)) continue;
       const fingerprint = identityFingerprint(coreId, terminal);
-      const id = (!reconnected ? previous.get(fingerprint)?.id : undefined) ?? `hc_${randomUUID()}`;
+      const remembered = scope ? this.knownIds.lookup(scope, fingerprint) : undefined;
+      const reusable = remembered !== undefined && !this.retired.has(remembered) && !ids.has(remembered) ? remembered : undefined;
+      const id = (!reconnected ? previous.get(fingerprint)?.id : undefined) ?? reusable ?? `hc_${randomUUID()}`;
       const live = { id, fingerprint, terminal };
       next.set(terminal.address, live);
+      ids.add(id);
       records.push(toRecord(live, this.machineId, layout));
     }
-    const ids = new Set(records.map((record) => record.id));
     for (const live of this.current.values()) if (!ids.has(live.id)) this.retired.add(live.id);
+    // Remembered ids whose program is gone stay retired, so they report stale_target and are never revived.
+    for (const id of this.knownIds.ids()) if (!ids.has(id)) this.retired.add(id);
+    if (scope) void this.knownIds.remember(scope, [...next.values()].map(({ fingerprint, id }) => ({ fingerprint, id })));
     const idsChanged = this.listed && (ids.size !== previousRecords.size || [...previousRecords.keys()].some((id) => !ids.has(id)));
     const layoutChanged = this.listed && records.some((record) => {
       const before = previousRecords.get(record.id);
@@ -386,6 +402,7 @@ export class HerdrCoreAdapter implements RuntimeAdapter {
         const missing = REQUIRED_METHODS.filter((method) => !methods.includes(method));
         this.methods = new Set(methods.filter((method): method is string => typeof method === 'string'));
         if (missing.length) throw new ConnectError('schema_mismatch', `This herdr-core lacks ${missing.join(', ')}.`, 'Update herdr-core with `hc update`.');
+        this.reportsCoreId = typeof hello.core?.id === 'string' && hello.core.id.length > 0;
         return typeof hello.core?.id === 'string' ? hello.core.id : 'core';
       })();
       this.ready = pending;

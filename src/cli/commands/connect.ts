@@ -6,6 +6,7 @@ import {
   ConnectorEvents,
   MockRuntime,
   receiptsPath,
+  stateDirectory,
   runRemoteClient,
   validateServerUrl,
   type RemoteOptions,
@@ -168,16 +169,20 @@ export async function connect(options: ConnectOptions, ctx: Ctx): Promise<number
   const s = ctx.out.stderr;
   const machine = describeMachine(credentials);
 
+  // Agent ids are kept across restarts (e.g. `peerband update`) so selections, replies and share links keep working.
+  const statePath = (name: string): string => resolve(config.stateDirectory ?? stateDirectory({ env: ctx.env }), name);
+  const herdrSettings = { ...config.herdr, agentIdsPath: statePath('herdr-agent-ids.json') };
+  const coreSettings = { ...config.herdrCore, agentIdsPath: statePath('herdr-core-agent-ids.json') };
   const coreBinary = runtime === 'auto' ? findCoreBinary(config.herdrCore?.binary, ctx.env) : undefined;
   const adapter: RuntimeAdapter = runtime === 'mock' ? new MockRuntime()
-    : runtime === 'herdr-core' ? new HerdrCoreAdapter(config.herdrCore ?? {})
+    : runtime === 'herdr-core' ? new HerdrCoreAdapter(coreSettings)
     // auto: the Herdr app, plus herdr-core when it is installed. The relay keeps one connection per machine, so
     // one connector serves both. It attaches to a running core only and never starts one.
     : coreBinary ? new CombinedAdapter([
-      { name: 'herdr', adapter: new HerdrAdapter(config.herdr ?? {}), ownsAgent: (id) => id.startsWith('herdr_') },
-      { name: 'herdr-core', adapter: new HerdrCoreAdapter({ ...config.herdrCore, binary: coreBinary, attachOnly: true }), ownsAgent: (id) => id.startsWith('hc_') },
+      { name: 'herdr', adapter: new HerdrAdapter(herdrSettings), ownsAgent: (id) => id.startsWith('herdr_') },
+      { name: 'herdr-core', adapter: new HerdrCoreAdapter({ ...coreSettings, binary: coreBinary, attachOnly: true }), ownsAgent: (id) => id.startsWith('hc_') },
     ])
-    : new HerdrAdapter(config.herdr ?? {});
+    : new HerdrAdapter(herdrSettings);
   const runtimeLabel = runtime === 'auto' ? (coreBinary ? 'Herdr and herdr-core' : 'herdr') : runtime;
   const core = new ConnectorCore(adapter, {
     writesEnabled: enableWrites,
