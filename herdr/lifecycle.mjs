@@ -142,6 +142,7 @@ async function supervise() {
         if (!child) startChild();
         reply(currentSnapshot());
       } else if (input.command === "notify" || input.command === "notify-agent") forwardNote(input, reply);
+      else if (input.command === "whoami") forwardWhoami(input, reply);
       else if (input.command === "status") reply(currentSnapshot(), true);
       else if (input.command === "stop") {
         reply({ state: "stopping" }, true);
@@ -218,6 +219,28 @@ async function supervise() {
     timer.unref();
     pendingNotes.set(id, { reply, timer });
     current.send({ type: explicit ? "peerband:notify-agent" : "peerband:notify", id, text, ...(explicit ? { agentId } : {}), ...(paneId ? { paneId } : {}), ...(terminalId ? { terminalId } : {}), ...(channel ? { channel } : {}), ...(thread ? { thread } : {}), ...(attachments?.length ? { attachments } : {}) }, (error) => {
+      if (!error || !pendingNotes.delete(id)) return;
+      clearTimeout(timer);
+      reply({ error: "not-running", message: "The connector is not reachable." }, true);
+    });
+  }
+  // Which agent runs in a pane (`peerband agent send` names its sender); answered like a note, without sending one.
+  function forwardWhoami(input, reply) {
+    const paneId = typeof input.paneId === "string" && input.paneId.length <= 128 ? input.paneId : undefined;
+    const terminalId = typeof input.terminalId === "string" && input.terminalId.length <= 128 ? input.terminalId : undefined;
+    const current = child;
+    if (!current || stopping || finalStop || !current.connected) {
+      reply({ error: "not-running", message: "The relay is turned off." }, true);
+      return;
+    }
+    const id = randomBytes(12).toString("hex");
+    const timer = setTimeout(() => {
+      if (!pendingNotes.delete(id)) return;
+      reply({ error: "timeout", message: "The connector did not answer in time." }, true);
+    }, 3000);
+    timer.unref();
+    pendingNotes.set(id, { reply, timer });
+    current.send({ type: "peerband:whoami", id, ...(paneId ? { paneId } : {}), ...(terminalId ? { terminalId } : {}) }, (error) => {
       if (!error || !pendingNotes.delete(id)) return;
       clearTimeout(timer);
       reply({ error: "not-running", message: "The connector is not reachable." }, true);

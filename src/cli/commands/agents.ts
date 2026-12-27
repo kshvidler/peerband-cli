@@ -3,7 +3,9 @@ import { sanitize } from '../output.js';
 import { type CommandSpec, type Ctx, type OptionSpec, type Parsed, UsageError } from '../types.js';
 import { isAgentStatus, registerAgent, setAgentStatus, unregisterAgent } from './inbox.js';
 import { requireCredentials } from './shared.js';
-import { askAgent, callTool, installationArg, listTools, MAX_WAIT, newKey, runTool, type ToolArgs, ToolError, waitForAgent } from './tools.js';
+import { requestWhoami } from '../control.js';
+import { callingPane, callingTerminal } from './notify.js';
+import { askAgent, callTool, installationArg, listTools, MAX_WAIT, newKey, runTool, type ToolArgs, type ToolCredentials, toolCredentials, ToolError, waitForAgent } from './tools.js';
 
 /*
  * The PeerBand MCP tools as commands. Each one sends the MCP tool's arguments and prints the MCP tool's result as
@@ -60,7 +62,37 @@ function readStdin(ctx: Ctx): Promise<string> {
   });
 }
 
-const where = async (ctx: Ctx, parsed: Parsed) => installationArg(await requireCredentials(ctx), { installation: str(parsed, 'installation'), here: flag(parsed, 'here') });
+const where = async (ctx: Ctx, parsed: Parsed) => {
+  const credentials = await toolCredentials(ctx);
+  const installation = str(parsed, 'installation');
+  if (credentials.agentToken) return installation ? { installation_id: installation } : {};
+  return installationArg(credentials, { installation, here: flag(parsed, 'here') });
+};
+
+/**
+ * Who a message is sent as (from_agent_id): --from, else this standalone agent (its own token sends as itself on the
+ * server), else the Herdr agent of the pane this command runs in, asked from the running relay. Nothing when unknown.
+ */
+async function sender(ctx: Ctx, parsed: Parsed): Promise<ToolArgs> {
+  const from = str(parsed, 'from');
+  const fromInstallation = str(parsed, 'from-installation');
+  if (from !== undefined) {
+    if (!AGENT_ID.test(from)) throw new UsageError('Invalid --from agent id.', 'Use one of your agent ids from `peerband agents --all`.');
+    return { from_agent_id: from, ...(fromInstallation ? { from_installation_id: fromInstallation } : {}) };
+  }
+  if (fromInstallation !== undefined) throw new UsageError('--from-installation needs --from.');
+  const credentials: ToolCredentials = await toolCredentials(ctx);
+  if (credentials.agentToken) return {};
+  const pane = callingPane(ctx.env);
+  if (!pane) return {};
+  try {
+    const me = await requestWhoami({ paneId: pane, terminalId: callingTerminal(ctx.env) }, ctx.env);
+    if (typeof me.agentId === 'string' && AGENT_ID.test(me.agentId)) return { from_agent_id: me.agentId, from_installation_id: credentials.installationId };
+  } catch {
+    // No relay, or one that predates whoami: send without a sender.
+  }
+  return {};
+}
 
 // ---- peerband machines ---------------------------------------------------------------------------------------------
 
@@ -81,10 +113,11 @@ export const machinesSpec: CommandSpec = {
 export const agentsSpec: CommandSpec = {
   name: 'agents',
   summary: 'List the coding agents on a machine (list_agents)',
-  usage: 'peerband agents [--installation ID | --here] [--status STATUS] [--workspace NAME] [--machine NAME] [--limit N] [--cursor C]',
+  usage: 'peerband agents [--all] [--installation ID | --here] [--status STATUS] [--workspace NAME] [--machine NAME] [--limit N] [--cursor C]',
   description:
-    'Lists the coding agents on a machine with their status, freshness and capabilities: the MCP tool list_agents, printed as JSON. Use the returned agent ids with `peerband agent`.',
+    'Lists the coding agents on a machine with their status, freshness and capabilities: the MCP tool list_agents, printed as JSON. Use the returned agent ids with `peerband agent`. With --all it lists every agent you can reach on every machine (list_all_agents): Herdr agents, standalone and MCP-registered agents, and agents shared with you, each with how to message it.',
   options: [
+    { name: 'all', type: 'boolean', description: 'Every agent on every machine, plus shared ones (list_all_agents).' },
     INSTALLATION, HERE,
     { name: 'status', type: 'string', valueName: 'STATUS', description: 'Only agents in this status: idle, working, blocked, done or unknown.' },
     { name: 'workspace', type: 'string', valueName: 'NAME', description: 'Only agents in this Herdr workspace.' },
@@ -98,6 +131,10 @@ export const agentsSpec: CommandSpec = {
   ],
   notes: ['Needs `peerband login`; the relay does not have to be running on this machine.'],
   async run(parsed, ctx) {
+    if (flag(parsed, 'all')) {
+      const status = str(parsed, 'status');
+      return runTool(ctx, (credentials) => callTool(ctx, credentials, 'list_all_agents', status ? { status } : {}));
+    }
     const args: ToolArgs = { ...(await where(ctx, parsed)) };
     for (const name of ['status', 'workspace', 'machine', 'cursor']) if (str(parsed, name) !== undefined) args[name] = str(parsed, name);
     const limit = integer(parsed, 'limit', 1, 200);
@@ -111,9 +148,9 @@ export const agentsSpec: CommandSpec = {
 const AGENT_USAGE = {
   status: 'peerband agent status AGENT_ID',
   output: 'peerband agent output AGENT_ID [--lines N] [--bytes N] [--cursor C] [--text]',
-  send: 'peerband agent send AGENT_ID "<message>" [--key KEY]',
+  send: 'peerband agent send AGENT_ID "<message>" [--from AGENT_ID] [--key KEY]',
   wait: 'peerband agent wait AGENT_ID [--until idle,blocked,done] [--timeout SECONDS]',
-  ask: 'peerband agent ask AGENT_ID "<message>" [--timeout SECONDS] [--output-lines N] [--key KEY]',
+  ask: 'peerband agent ask AGENT_ID "<message>" [--from AGENT_ID] [--timeout SECONDS] [--output-lines N] [--key KEY]',
 } as const;
 /** Standalone agents (no Herdr): this machine or CI job registers itself and answers its own inbox. */
 const SELF_USAGE = {
@@ -166,6 +203,8 @@ export const agentSpec: CommandSpec = {
     { name: 'timeout', type: 'string', valueName: 'SECONDS', description: `wait/ask: how long to wait (1 to ${MAX_WAIT}; default 30 for wait, 45 for ask).` },
     { name: 'output-lines', type: 'string', valueName: 'N', description: "ask: return the last N lines of the agent's reply (0 to 200)." },
     KEY,
+    { name: 'from', type: 'string', valueName: 'AGENT_ID', description: 'send/ask: send as this agent of yours (default: this standalone agent, or the agent of this Herdr pane). The receiving agent sees who sent it.' },
+    { name: 'from-installation', type: 'string', valueName: 'ID', description: 'send/ask: the machine of a Herdr --from agent.' },
     { name: 'name', type: 'string', valueName: 'NAME', description: 'register: the standalone agent\'s name (unique in the account).' },
     { name: 'description', type: 'string', valueName: 'TEXT', description: 'register: what the agent is for (up to 280 characters).' },
     { name: 'print-token', type: 'boolean', description: 'register: print the token for a CI secret instead of storing it.' },
@@ -232,7 +271,8 @@ export const agentSpec: CommandSpec = {
       case 'send': {
         const message = await messageText(rest, ctx, usage);
         const idempotency = key(parsed);
-        return runTool(ctx, (credentials) => callTool(ctx, credentials, 'send_agent_message', { ...target, message, idempotency_key: idempotency }), idempotency);
+        const from = await sender(ctx, parsed);
+        return runTool(ctx, (credentials) => callTool(ctx, credentials, 'send_agent_message', { ...target, ...from, message, idempotency_key: idempotency }), idempotency);
       }
       case 'wait': {
         if (rest.length) throw new UsageError(`Unexpected argument "${sanitize(rest[0]!)}".`, `Usage: ${usage}`);
@@ -245,8 +285,9 @@ export const agentSpec: CommandSpec = {
         const message = await messageText(rest, ctx, usage);
         const idempotency = key(parsed);
         const outputLines = integer(parsed, 'output-lines', 0, 200);
+        const from = await sender(ctx, parsed);
         return runTool(ctx, (credentials) => askAgent(ctx, credentials, {
-          ...target, message, idempotency_key: idempotency,
+          ...target, ...from, message, idempotency_key: idempotency,
           ...(timeout !== undefined ? { timeout_seconds: timeout } : {}), ...(outputLines !== undefined ? { output_lines: outputLines } : {}),
         }), idempotency);
       }

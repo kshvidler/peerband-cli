@@ -1,8 +1,27 @@
 import { randomUUID } from 'node:crypto';
 import { enrollmentBase, type Credentials } from '../../core/index.js';
 import { sanitize } from '../output.js';
-import { CliError, type Ctx } from '../types.js';
+import { CliError, type Ctx, EXIT_NOT_LOGGED_IN } from '../types.js';
+import { loadAgent } from './inbox.js';
 import { requireCredentials } from './shared.js';
+
+/** Credentials for the tool commands: this machine's login, or else a standalone agent's own token (marked agentToken). */
+export type ToolCredentials = Credentials & { agentToken?: boolean; agentId?: string };
+
+/**
+ * The machine's `peerband login`, or, without one, the standalone agent registered here (agent.json or
+ * $PEERBAND_AGENT_TOKEN). An agent token reaches /api/agent/tools: the agent tools, always sent as that agent.
+ */
+export async function toolCredentials(ctx: Ctx): Promise<ToolCredentials> {
+  try {
+    return await requireCredentials(ctx);
+  } catch (error) {
+    if (!(error instanceof CliError) || error.code !== EXIT_NOT_LOGGED_IN) throw error;
+    const agent = await loadAgent(ctx);
+    if (!agent) throw error;
+    return { serverUrl: agent.serverUrl, installationId: '', credential: agent.token, agentToken: true, ...(agent.agentId ? { agentId: agent.agentId } : {}) };
+  }
+}
 
 /**
  * The PeerBand MCP tools, called by this machine's credential (`POST /api/installation/tools/{tool}`).
@@ -41,7 +60,8 @@ function errorBody(parsed: unknown): ToolErrorBody | undefined {
 
 /** Calls one tool. Throws ToolError for a tool error, CliError for anything else. */
 export async function callTool(ctx: Ctx, credentials: Credentials, tool: string, args: ToolArgs, timeoutMs = 30_000): Promise<ToolResult> {
-  const url = new URL(`/api/installation/tools/${encodeURIComponent(tool)}`, enrollmentBase(credentials.serverUrl));
+  const route = (credentials as ToolCredentials).agentToken ? '/api/agent/tools/' : '/api/installation/tools/';
+  const url = new URL(`${route}${encodeURIComponent(tool)}`, enrollmentBase(credentials.serverUrl));
   let response: Response;
   try {
     response = await ctx.fetch(url, {
@@ -92,7 +112,7 @@ export function printResult(ctx: Ctx, result: unknown): void {
  * Exit code 0 for a result, 1 for a tool error (as `isError` over MCP).
  */
 export async function runTool(ctx: Ctx, operation: (credentials: Credentials) => Promise<unknown>, onKey?: string): Promise<number> {
-  const credentials = await requireCredentials(ctx);
+  const credentials = await toolCredentials(ctx);
   try {
     printResult(ctx, await operation(credentials));
     return 0;
