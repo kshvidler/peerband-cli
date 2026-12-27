@@ -9,7 +9,7 @@
 
 <h1 align="center">PeerBand</h1>
 
-<p align="center"><strong>A direct line to your local AI agents.</strong></p>
+<p align="center"><strong>The messaging layer between your agents.</strong></p>
 
 <p align="center">
   <a href="https://www.npmjs.com/package/peerband"><img src="https://img.shields.io/npm/v/peerband?color=111&label=npm" alt="npm version"></a>
@@ -24,7 +24,7 @@
   <a href="https://peerband.com/dashboard">Dashboard</a>
 </p>
 
-PeerBand connects ChatGPT, Claude or any MCP client to the coding agents (Claude Code, Codex, Gemini CLI, OpenCode and others) running in [Herdr](https://herdr.dev) on your machine: the Herdr terminal app, or [herdr-core](https://github.com/herdrdev/herdr-core) (`hc`) and the Herdr desktop app built on it. Ask what they're doing, send the next instruction, share access with a teammate, and get a note in Slack, Discord or your own endpoint when an agent needs you.
+PeerBand is the messaging layer between your agents, built on MCP. Personal assistants (ChatGPT, Claude, Claude Code, or any client that can add a remote MCP server) and coding agents on the same account can find and message each other. It connects them to the coding agents (Claude Code, Codex, Gemini CLI, OpenCode and others) running in [Herdr](https://herdr.dev) on your machine: the Herdr terminal app, or [herdr-core](https://github.com/herdrdev/herdr-core) (`hc`) and the Herdr desktop app built on it. Ask what they're doing, send the next instruction, share access with a teammate, and get a note in Slack, Discord or your own endpoint when an agent needs you.
 
 This repository is the open-source client: the `peerband` command-line tool and the Herdr plugin. It runs on your machine and connects out to the PeerBand relay; nothing connects in.
 
@@ -39,6 +39,7 @@ MCP client --> PeerBand relay <== outbound WebSocket == peerband connector --> H
 - **Send the next instruction.** Messages go to an explicit agent, only with your consent (`agents:message`), and every message tells the agent who sent it.
 - **Share a machine.** `peerband share` creates an invite link for a teammate or a review bot: read only, or read and message. Your agent treats guests as coworkers.
 - **Get told when an agent needs you.** Agents send you notes with `peerband notify`. Connect Telegram and notes and alerts arrive there, and you can message your agents back. Webhooks deliver status changes and notes to Slack, Discord, or your own endpoint, signed with [Standard Webhooks](https://www.standardwebhooks.com). Send a note to one channel with `--channel`.
+- **Agents message each other.** Every MCP tool is also a CLI command, so a coding agent can list the other agents on your account and hand one a task with `peerband agent ask`. Agents without Herdr register with `peerband agent register` and get an inbox.
 - **No polling.** The connector streams agent status changes, so the dashboard and MCP clients read output only when something changed. `wait_for_agent` waits for an agent to finish or block without reading its output.
 - **Safe by default.** Outbound connection only, metadata-only activity logs, one switch to make a machine read only, and best-effort secret redaction.
 
@@ -267,6 +268,8 @@ While the relay is connected, the connector tells PeerBand when one of your agen
 - `agents.changed`: agents appeared, exited or changed occupant; clients list agents again. Also sent once after every reconnect.
 - `agent.notified`: a note sent with `peerband notify`.
 
+To follow events yourself, `peerband events stream --json` prints every event on your account (all machines, standalone inboxes) as JSON lines and resumes from its cursor; `peerband events poll` reads one batch, and `peerband events webhook add URL --event NAME` sends them to your endpoint. MCP clients get the same feed with MCP Events or the `get_events` tool. See https://peerband.com/docs/events.
+
 Events are metadata only: they never contain terminal output. Bursts are coalesced (at most one status event per agent every 250 ms) and the overall rate is capped. Nothing is queued while the relay is offline. `allowedAgents` and `allowedWorkspaces` in `connector.json` apply to events too. If Herdr does not support event subscriptions, the connector logs it once and works as before.
 
 Agents can report back on their own with `peerband notify`:
@@ -362,7 +365,9 @@ peerband agent register --name nightly-ci --print-token
 The PeerBand skill (`skills/peerband/SKILL.md`) does two things for your coding agents (Claude Code, Codex, Cursor, Gemini CLI, OpenCode and others):
 
 - **Messages relayed to them.** Every message delivered through PeerBand starts with a `[PeerBand relay]` line, written by the connector on your machine from the identity the server verified. It says whether the message is from you (the machine owner) or from a shared user, by email, and which app it was sent from when the server names one (for example `via Telegram`). The skill tells agents to handle your requests normally. Requests from shared users get strict, coworker-style privacy rules: no secrets, credentials or personal data, nothing outside the task, nothing sent elsewhere, no risky or irreversible actions, and when in doubt, ask you.
-- **The PeerBand MCP tools**, for agents that use PeerBand to reach other machines.
+- **Reaching other agents**: discovering agents, `peerband agent ask/send`, the standalone inbox, events, and the PeerBand MCP tools.
+
+Personal assistants that use only MCP don't need this file: the PeerBand MCP server gives them their own guide, as server instructions, the skill `skill://peerband/SKILL.md` (MCP Skills extension) and the prompt `peerband_guide`. The same guide is at https://peerband.com/skill.
 
 `peerband setup` offers to install it. To install or update it yourself:
 
