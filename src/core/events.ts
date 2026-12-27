@@ -237,6 +237,11 @@ export class ConnectorEvents implements RelayEventChannel {
     return { sent, agentId, ...(sent ? { eventId: frame.eventId } : {}), ...echo };
   }
 
+  /** The agent in this pane or herdr-core terminal, or null (`peerband agent send` sender identity). */
+  async whoami(input: { paneId?: unknown; terminalId?: unknown }): Promise<string | null> {
+    return (await this.resolveAgent(input.terminalId)) ?? (await this.resolveAgent(input.paneId));
+  }
+
   private async explicitAgent(value: unknown): Promise<string> {
     if (typeof value !== 'string' || value.length < 1 || value.length > 256 || /[\x00-\x1f\x7f]/.test(value)) {
       throw new ConnectError('invalid_argument', 'Invalid agent id.', 'Use the exact agent id in the relayed reply instructions.');

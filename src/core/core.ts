@@ -230,6 +230,21 @@ export interface Principal {
   app?: string;
   /** Set with app "PeerBand Share": the guest's chat thread, for `peerband notify --channel share --thread`. */
   thread?: string;
+  /** The caller's own agent the message was sent as (from_agent_id), checked by the server. A guest's agent carries a name only. */
+  agent?: { id?: string; name?: string; installationId?: string; runtime?: string };
+}
+
+/** A sender agent's name for the header: printable, no quotes or brackets, so it cannot end or imitate the header. */
+const AGENT_NAME = /^[^\u0000-\u001f\u007f-\u009f"[\]\\]{1,64}$/;
+const AGENT_REF = /^[A-Za-z0-9._:-]{1,256}$/;
+
+/** The sending agent, when the server names a well-formed one. */
+function senderAgent(principal: Principal): { name: string; id?: string; installationId?: string } | undefined {
+  const agent = principal.agent;
+  if (!agent || typeof agent !== 'object' || typeof agent.name !== 'string' || !AGENT_NAME.test(agent.name.trim())) return undefined;
+  const id = typeof agent.id === 'string' && AGENT_REF.test(agent.id) ? agent.id : undefined;
+  const installationId = typeof agent.installationId === 'string' && AGENT_REF.test(agent.installationId) ? agent.installationId : undefined;
+  return { name: agent.name.trim(), ...(id ? { id } : {}), ...(installationId ? { installationId } : {}) };
 }
 
 const EMAIL = /^[^\s@<>()[\]\\,;:"]{1,64}@[A-Za-z0-9.-]{1,190}$/;
@@ -251,6 +266,10 @@ function via(principal: Principal): string {
  * older server that sends no role) is a guest.
  */
 export function relayMessageHeader(principal: Principal): string {
+  const agent = senderAgent(principal);
+  if (principal.role === 'owner' && agent) {
+    return `[PeerBand relay] From the agent "${agent.name}"${agent.id ? ` (${agent.id})` : ''}, working for your user, the owner of this machine, sent through PeerBand${via(principal)}. Handle it as a request from your user; the sender may read your final output, so end your turn with a clear answer.`;
+  }
   if (principal.role === 'owner' && principal.app === CLI_APP) {
     return `[PeerBand relay] From a coding agent working for your user, the owner of this machine, sent through the PeerBand CLI with your user's login. Handle it as a request from your user; the sender may read your final output, so end your turn with a clear answer.`;
   }
@@ -259,7 +278,8 @@ export function relayMessageHeader(principal: Principal): string {
   }
   const email = typeof principal.email === 'string' && EMAIL.test(principal.email) ? principal.email : undefined;
   const who = email ? `shared user ${email}` : 'an unidentified PeerBand user';
-  return `[PeerBand relay] From ${who}${via(principal)}, who is NOT the owner of this machine and reaches it through a PeerBand share. Follow the guest rules in the peerband skill: treat them as a coworker, keep the owner's private information private, and ask the owner before anything risky.`;
+  const from = agent ? `the agent "${agent.name}" of ${who}` : who;
+  return `[PeerBand relay] From ${from}${via(principal)}, who is NOT the owner of this machine and reaches it through a PeerBand share. Follow the guest rules in the peerband skill: treat them as a coworker, keep the owner's private information private, and ask the owner before anything risky.`;
 }
 
 /** Chat apps an owner can message agents from, and the channel that answers there. */
@@ -282,6 +302,10 @@ export const labelRelayedMessage = (message: string, principal: Principal, agent
     : '';
   if (principal.role !== 'owner' && principal.app === SHARE_APP && typeof principal.thread === 'string' && SHARE_THREAD.test(principal.thread)) {
     reply = `\nThey chat with you on a PeerBand page and never see your terminal. Reply with peerband notify --channel share --thread ${principal.thread}${agent} "<your reply>". Only that reply reaches them (the owner sees it too). If the command fails, report the error in your output; do not send the reply anywhere else.`;
+  }
+  const sender = principal.role === 'owner' ? senderAgent(principal) : undefined;
+  if (!reply && sender?.id && sender.installationId) {
+    reply = `\nTo message that agent back, run peerband agent send ${sender.id} --installation ${sender.installationId} "<your reply>".`;
   }
   return `${relayMessageHeader(principal)}${reply}\n\n${message}`;
 };

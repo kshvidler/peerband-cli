@@ -215,6 +215,15 @@ export async function connect(options: ConnectOptions, ctx: Ctx): Promise<number
   const onDisconnect = () => abort.abort();
   const onMessage = (message: unknown) => {
     if (isShutdownMessage(message)) abort.abort();
+    const who = message && typeof message === 'object' && !Array.isArray(message) && (message as Record<string, unknown>).type === 'peerband:whoami'
+      ? message as Record<string, unknown> : undefined;
+    if (who && typeof who.id === 'string' && who.id.length <= 128) {
+      void events.whoami({ paneId: who.paneId, terminalId: who.terminalId }).then(
+        (agentId) => sendToParent({ type: 'peerband:notify-result', id: who.id, ok: true, sent: false, agentId }),
+        () => sendToParent({ type: 'peerband:notify-result', id: who.id, ok: true, sent: false, agentId: null }),
+      );
+      return;
+    }
     const notify = notifyRequest(message);
     if (notify) {
       void events.notify(notify).then(

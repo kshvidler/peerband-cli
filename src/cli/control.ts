@@ -24,6 +24,11 @@ export async function requestNotify(note: { text: string; paneId?: string; termi
   return exchange({ command: note.agentId !== undefined ? 'notify-agent' : 'notify', text: note.text, ...(note.agentId !== undefined ? { agentId: note.agentId } : {}), ...(note.paneId ? { paneId: note.paneId } : {}), ...(note.terminalId ? { terminalId: note.terminalId } : {}), ...(note.channel ? { channel: note.channel } : {}), ...(note.thread ? { thread: note.thread } : {}), ...(note.attachments?.length ? { attachments: note.attachments } : {}) }, env, timeoutMs, true);
 }
 
+/** Asks the running relay which agent runs in this pane (for `peerband agent send` sender identity). */
+export async function requestWhoami(pane: { paneId?: string; terminalId?: string }, env: NodeJS.ProcessEnv, timeoutMs = 3000): Promise<Record<string, unknown>> {
+  return exchange({ command: 'whoami', ...(pane.paneId ? { paneId: pane.paneId } : {}), ...(pane.terminalId ? { terminalId: pane.terminalId } : {}) }, env, timeoutMs, true);
+}
+
 async function exchange(payload: Record<string, unknown>, env: NodeJS.ProcessEnv, timeoutMs: number, typed = false): Promise<Record<string, unknown>> {
   const config = configHome({ env });
   let record: { token?: unknown };
