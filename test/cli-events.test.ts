@@ -113,3 +113,82 @@ describe('peerband events', () => {
     expect((await runCli(['events', '--here', '--installation', 'x'], { env, overrides: { fetch: server([[hello()]]) } })).code).toBe(1);
   });
 });
+
+describe('peerband events poll | stream | webhook', () => {
+  interface Call { tool: string; body: Record<string, unknown> }
+  /** Answers POST /api/installation/tools/{tool} with the next reply for that tool. */
+  function tools(replies: Record<string, Array<Record<string, unknown> | { status: number; body: unknown }>>, calls: Call[] = []): typeof fetch {
+    const used: Record<string, number> = {};
+    return (async (input: string | URL | Request, init?: RequestInit) => {
+      const tool = decodeURIComponent(new URL(String(input)).pathname.split('/').pop()!);
+      calls.push({ tool, body: JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown> });
+      const list = replies[tool] ?? [{ status: 404, body: {} }];
+      const reply = list[Math.min(used[tool] = (used[tool] ?? -1) + 1, list.length - 1)]!;
+      if ('status' in reply && typeof reply.status === 'number' && 'body' in reply) return new Response(JSON.stringify(reply.body), { status: reply.status });
+      return new Response(JSON.stringify(reply), { status: 200 });
+    }) as typeof fetch;
+  }
+  const event = (n: number) => ({ eventId: `e${n}`, name: 'agent.notified', timestamp: '2026-12-27T10:00:00Z', data: { agentId: 'a1', machineName: 'office', text: `note ${n}` }, cursor: `ep.${n}` });
+
+  it('poll passes the cursor, filters and wait, and prints the tool result', async () => {
+    const env = await loggedIn();
+    const calls: Call[] = [];
+    const result = await runCli(['events', 'poll', '--cursor', 'ep.4', '--wait', '30', '--names', 'agent.notified,machine.online', '--machine', 'inst-2'], { env, overrides: { fetch: tools({ get_events: [{ events: [event(5)], cursor: 'ep.5', truncated: false, has_more: false, next_poll_ms: 0 }] }, calls) } });
+    expect(result.code).toBe(0);
+    expect(calls[0]).toEqual({ tool: 'get_events', body: { cursor: 'ep.4', names: ['agent.notified', 'machine.online'], machine_id: 'inst-2', wait_seconds: 30 } });
+    expect(JSON.parse(result.stdout).cursor).toBe('ep.5');
+  });
+
+  it('poll rejects unknown event names', async () => {
+    const env = await loggedIn();
+    const result = await runCli(['events', 'poll', '--names', 'agent.nope'], { env, overrides: { fetch: tools({}) } });
+    expect(result.code).not.toBe(0);
+    expect(result.stderr).toContain('Unknown event name');
+  });
+
+  it('stream starts from now, then follows the cursor and prints JSON lines', async () => {
+    const env = await loggedIn();
+    const calls: Call[] = [];
+    const fetch = tools({ get_events: [
+      { events: [], cursor: 'ep.1', truncated: false, has_more: false, next_poll_ms: 5000 },
+      { events: [event(2)], cursor: 'ep.2', truncated: false, has_more: false, next_poll_ms: 0 },
+      { events: [event(3)], cursor: 'ep.3', truncated: false, has_more: false, next_poll_ms: 0 },
+    ] }, calls);
+    const result = await runCli(['events', 'stream', '--json', '--count', '2'], { env, overrides: { fetch, ...noSleep } });
+    expect(result.code).toBe(0);
+    expect(result.stdout.trim().split('\n').map((line) => (JSON.parse(line) as { cursor: string }).cursor)).toEqual(['ep.2', 'ep.3']);
+    expect(calls.map((c) => c.body)).toEqual([{}, { cursor: 'ep.1', wait_seconds: 50 }, { cursor: 'ep.2', wait_seconds: 50 }]);
+  });
+
+  it('stream retries after a server error and keeps its cursor', async () => {
+    const env = await loggedIn();
+    const calls: Call[] = [];
+    const fetch = tools({ get_events: [
+      { events: [event(1)], cursor: 'ep.1', truncated: false, has_more: false, next_poll_ms: 0 },
+      { status: 502, body: {} },
+      { events: [event(2)], cursor: 'ep.2', truncated: false, has_more: false, next_poll_ms: 0 },
+    ] }, calls);
+    const result = await runCli(['events', 'stream', '--cursor', 'ep.0', '--count', '2'], { env, overrides: { fetch, ...noSleep } });
+    expect(result.code).toBe(0);
+    expect(result.stdout).toContain('note from a1 on office: note 2');
+    expect(calls[2]!.body.cursor).toBe('ep.1');
+  });
+
+  it('webhook add, list and remove call the subscription tools', async () => {
+    const env = await loggedIn();
+    const calls: Call[] = [];
+    const fetch = tools({
+      subscribe_events: [{ id: 'sub_1', name: 'agent.status_changed', refresh_before: 'x', secret: 'whsec_abc' }],
+      list_event_subscriptions: [{ subscriptions: [] }],
+      unsubscribe_events: [{ removed: true, name: 'agent.status_changed' }],
+    }, calls);
+    const add = await runCli(['events', 'webhook', 'add', 'https://hooks.example/x', '--event', 'agent.status_changed', '--statuses', 'idle,blocked', '--ttl', '600'], { env, overrides: { fetch } });
+    expect(add.code).toBe(0);
+    expect(calls[0]).toEqual({ tool: 'subscribe_events', body: { name: 'agent.status_changed', url: 'https://hooks.example/x', arguments: { statuses: ['idle', 'blocked'] }, ttl_seconds: 600 } });
+    expect((await runCli(['events', 'webhook', 'list'], { env, overrides: { fetch } })).code).toBe(0);
+    expect((await runCli(['events', 'webhook', 'remove', 'https://hooks.example/x', '--event', 'agent.status_changed'], { env, overrides: { fetch } })).code).toBe(0);
+    expect(calls.map((c) => c.tool)).toEqual(['subscribe_events', 'list_event_subscriptions', 'unsubscribe_events']);
+    const missing = await runCli(['events', 'webhook', 'add', 'https://hooks.example/x'], { env, overrides: { fetch } });
+    expect(missing.stderr).toContain('--event');
+  });
+});
