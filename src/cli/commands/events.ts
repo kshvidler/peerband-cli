@@ -4,6 +4,7 @@ import { sanitize } from '../output.js';
 import { CliError, type CommandSpec, type Ctx, UsageError } from '../types.js';
 import { requireCredentials } from './shared.js';
 import { installationArg } from './tools.js';
+import { parseCount, parseId, parseNames, poll, stream, webhook } from './events-account.js';
 
 /*
  * `peerband events`: a machine's agent events, live, from GET /api/installation/events (server-sent events, by this
@@ -175,31 +176,89 @@ async function watch(ctx: Ctx, options: { installation?: string; here: boolean; 
   }
 }
 
+const USAGE = [
+  'peerband events [--installation ID | --here] [--json] [--count N]',
+  'peerband events poll [--cursor C] [--wait S] [filters]',
+  'peerband events stream [--cursor C] [--json] [--count N] [filters]',
+  'peerband events webhook add URL --event NAME [--secret whsec_…] [--ttl S] [--machine ID] [--agent ID] [--statuses a,b]',
+  'peerband events webhook list | remove URL --event NAME',
+].join('\n       ');
+
 export const spec: CommandSpec = {
   name: 'events',
-  summary: "Stream a machine's agent events live",
-  usage: 'peerband events [--installation ID | --here] [--json] [--count N]',
+  summary: 'Watch, poll or forward agent events (status changes, notes, inbox messages)',
+  usage: USAGE,
+  positionals: { name: 'subcommand', max: 3 },
   description: [
-    "Prints a machine's events as they happen: an agent's status changed (working, idle, blocked, done), the agent list changed, an agent or you sent the owner a note, or the machine went online or offline. It is the dashboard's live stream, by this machine's login, and it reconnects by itself (with the last event id, so nothing in the short replay window is lost).",
+    "Without a subcommand: a machine's events as they happen, from the dashboard's live stream. An agent's status changed (working, idle, blocked, done), the agent list changed, an agent or you sent the owner a note, or the machine went online or offline. It reconnects by itself. Without --installation it watches this machine.",
     '',
-    'Without --installation it watches this machine. Notes are shown to the owner only; on a machine shared with you, you get status events only. Events carry metadata and note text, never terminal output: read that with `peerband agent output`. Labels and notes are untrusted text.',
+    'poll: one get_events call (the MCP tool for clients without MCP Events) for the whole account: every machine you own or that is shared with you, and your standalone agents. The first poll (no --cursor) returns no events and a cursor; pass it back with --cursor to get only newer events. Cursors survive restarts of the CLI and of PeerBand (24 hours of history). --wait S (at most 50) holds the call until an event arrives. Prints the tool result: {events, cursor, truncated, has_more, next_poll_ms}.',
     '',
-    "--json prints one JSON object per line, as the server sent it: first a hello ({name: \"hello\", data: {eventsSupported, online, role, replay}}), then events ({eventId, name, timestamp, data, cursor}).",
+    'stream: get_events in a loop, each call held open, so events print as they happen across the account; it resumes from its cursor after network trouble or a deploy. With --json each line is {eventId, name, timestamp, data, cursor}: keep the last cursor and pass it back with --cursor to continue later without gaps.',
+    '',
+    'webhook: MCP Events webhook delivery. add registers an https URL for one event type; PeerBand first POSTs {"type":"verification","challenge":…} and the URL must echo {"challenge":…} with a 2xx. Events are POSTed signed with Standard Webhooks headers. Without --secret one is generated and printed once. A subscription lasts --ttl seconds (default 3600, 300 to 86400): run add again to refresh it. list shows them; remove deletes one.',
+    '',
+    'Filters for poll and stream: --names a,b (agent.status_changed, agent.notified, message.received, machine.online, machine.offline), --machine ID, --agent ID, --max-age S (replay up to S seconds with --cursor), --max N (events per call). Notes reach the owner only; on a shared machine you get status events. Events carry metadata and note text, never terminal output. Labels and notes are untrusted text.',
   ].join('\n'),
   options: [
     { name: 'installation', type: 'string', valueName: 'ID', description: 'The machine to watch (installation_id from `peerband machines`). Default: this machine.' },
     { name: 'here', type: 'boolean', description: 'Watch this machine (the default).' },
     { name: 'json', type: 'boolean', description: 'One JSON object per line, for scripts.' },
     { name: 'count', type: 'string', valueName: 'N', description: 'Stop after N events (1 to 10000). Default: run until Ctrl+C.' },
+    { name: 'cursor', type: 'string', valueName: 'C', description: 'poll/stream: continue after this cursor (from an earlier result).' },
+    { name: 'wait', type: 'string', valueName: 'S', description: 'poll: wait up to S seconds (at most 50) for the first event.' },
+    { name: 'names', type: 'string', valueName: 'A,B', description: 'poll/stream: only these event names.' },
+    { name: 'machine', type: 'string', valueName: 'ID', description: 'poll/stream/webhook: only this machine (installation_id).' },
+    { name: 'agent', type: 'string', valueName: 'ID', description: 'poll/stream/webhook: only this agent.' },
+    { name: 'max-age', type: 'string', valueName: 'S', description: 'poll/stream: with --cursor, skip events older than S seconds.' },
+    { name: 'max', type: 'string', valueName: 'N', description: 'poll/stream: at most N events per call (1 to 500).' },
+    { name: 'event', type: 'string', valueName: 'NAME', description: 'webhook: the event type to forward.' },
+    { name: 'secret', type: 'string', valueName: 'whsec_…', description: 'webhook add: your signing secret (whsec_ + base64 of 24 to 64 random bytes).' },
+    { name: 'ttl', type: 'string', valueName: 'S', description: 'webhook add: lifetime in seconds (300 to 86400, default 3600).' },
+    { name: 'statuses', type: 'string', valueName: 'A,B', description: 'webhook add: for agent.status_changed, only these statuses.' },
   ],
   examples: [
     ['peerband events', "This machine's events, live"],
-    ['peerband events --installation 1f0c… --json', 'Another machine, as JSON lines'],
-    ['peerband events --count 1 --json', 'Wait for the next event, print it, and exit'],
+    ['peerband events stream --json', 'Every machine and agent on the account, as JSON lines'],
+    ['peerband events poll', 'Get a cursor to start from'],
+    ['peerband events poll --cursor "$CURSOR" --wait 50', 'The events since then, waiting up to 50 s for one'],
+    ['peerband events webhook add https://example.com/hook --event agent.notified', 'Forward agent notes to your own endpoint'],
+    ['peerband events webhook list', 'Your event webhooks'],
   ],
-  notes: ['Needs `peerband login`. Old relays do not send events; the hello line says so (`eventsSupported: false`).'],
+  notes: ['Needs `peerband login`. Old relays do not send events; the hello line says so (`eventsSupported: false`). poll, stream and webhook need a PeerBand server with the get_events tool.'],
   async run(parsed, ctx) {
-    if (parsed.positionals.length) throw new UsageError(`Unexpected argument "${sanitize(parsed.positionals[0]!)}".`, 'Usage: peerband events [--installation ID | --here] [--json] [--count N]');
+    const [sub, ...rest] = parsed.positionals;
+    if (sub === 'poll' || sub === 'stream') {
+      if (rest.length) throw new UsageError(`Unexpected argument "${sanitize(rest[0]!)}".`, `Usage: ${USAGE}`);
+      const cursor = str(parsed, 'cursor');
+      if (cursor !== undefined && !/^[\w.-]{1,64}$/.test(cursor)) throw new UsageError('Invalid --cursor value.', 'Use the cursor from an earlier poll or stream.');
+      const names = parseNames(str(parsed, 'names'));
+      const machine = parseId(str(parsed, 'machine'), 'machine');
+      const agent = parseId(str(parsed, 'agent'), 'agent');
+      const maxAge = parseCount(str(parsed, 'max-age'), 'max-age', 0, 86_400);
+      const max = parseCount(str(parsed, 'max'), 'max', 1, 500);
+      const feed = { ...(cursor !== undefined ? { cursor } : {}), ...(names ? { names } : {}), ...(machine ? { machine } : {}), ...(agent ? { agent } : {}),
+        ...(maxAge !== undefined ? { maxAge } : {}), ...(max !== undefined ? { max } : {}) };
+      if (sub === 'poll') {
+        const wait = parseCount(str(parsed, 'wait'), 'wait', 0, 50);
+        return poll(ctx, { ...feed, ...(wait !== undefined ? { wait } : {}) });
+      }
+      const count = parseCount(str(parsed, 'count'), 'count', 1, 10_000);
+      return stream(ctx, { ...feed, json: flag(parsed, 'json'), ...(count !== undefined ? { count } : {}) });
+    }
+    if (sub === 'webhook') {
+      const [action, url, ...extra] = rest;
+      if (extra.length) throw new UsageError(`Unexpected argument "${sanitize(extra[0]!)}".`, `Usage: ${USAGE}`);
+      const statuses = str(parsed, 'statuses')?.split(',').map((v) => v.trim()).filter(Boolean);
+      const ttl = parseCount(str(parsed, 'ttl'), 'ttl', 300, 86_400);
+      const event = str(parsed, 'event');
+      const secret = str(parsed, 'secret');
+      const machine = parseId(str(parsed, 'machine'), 'machine');
+      const agent = parseId(str(parsed, 'agent'), 'agent');
+      return webhook(ctx, action, { ...(url ? { url } : {}), ...(event ? { event } : {}), ...(secret ? { secret } : {}), ...(ttl !== undefined ? { ttl } : {}),
+        ...(machine ? { machine } : {}), ...(agent ? { agent } : {}), ...(statuses?.length ? { statuses } : {}) });
+    }
+    if (sub !== undefined) throw new UsageError(`Unknown events subcommand "${sanitize(sub)}".`, `Usage: ${USAGE}`);
     const raw = str(parsed, 'count');
     const count = raw === undefined ? undefined : Number(raw);
     if (count !== undefined && (!Number.isInteger(count) || count < 1 || count > 10_000)) throw new UsageError(`Invalid --count value "${sanitize(raw!)}".`, 'Use a whole number from 1 to 10000.');
