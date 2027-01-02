@@ -305,6 +305,45 @@ describe('Herdr adapter identity and write policy', () => {
   });
 });
 
+describe('Herdr agent commands', () => {
+  const dialog = 'Switch model?\n❯ 1. Yes, switch to Opus 5.6\n  2. No, go back\nenter to confirm';
+  async function agentAt(screens: { start: string; typed?: string; after?: string[] }) {
+    const sent: unknown[] = [];
+    let screen = screens.start;
+    const after = [...(screens.after ?? [])];
+    const { socketPath } = await fakeSocket((socket) => respond(socket, (request) => {
+      if (request.method === 'ping') return { type: 'pong', version: '0.9.3', protocol: 22 };
+      if (request.method === 'pane.read') return paneRead(screen, 'visible');
+      if (request.method === 'pane.send_input') { sent.push(request.params!.text); screen = screens.typed ?? `❯ ${String(request.params!.text)}`; return { type: 'ok' }; }
+      if (request.method === 'pane.send_keys') { sent.push(request.params!.keys); screen = after.shift() ?? screen; return { type: 'ok' }; }
+      return { type: 'agent_list', agents: [agentInfo('terminal-one', 'idle')] };
+    }));
+    const adapter = new HerdrAdapter({ schemaPath: fixture, socketPath });
+    const [agent] = await adapter.listAgents();
+    return { adapter, sent, run: (command: Parameters<typeof adapter.runAgentCommand>[1]) => adapter.runAgentCommand(agent!.id, command).finally(() => adapter.close()) };
+  }
+
+  it('submits /model, answers the switch question once and reports the model', async () => {
+    const { run, sent } = await agentAt({ start: '❯ ', after: [dialog, '❯ /model opus\n  ⎿  Set model to Opus 5.6\n❯ '] });
+    await expect(run({ command: 'model', model: 'opus' })).resolves.toEqual({ outcome: 'done', model: 'Opus 5.6' });
+    expect(sent).toEqual(['/model opus', ['Enter'], ['Enter']]);
+  });
+
+  it('types nothing over a draft, and does not press Enter when the prompt holds something else', async () => {
+    const draft = await agentAt({ start: '❯ half typed' });
+    await expect(draft.run({ command: 'compact' })).rejects.toMatchObject({ code: 'prompt_not_empty' });
+    expect(draft.sent).toEqual([]);
+    const raced = await agentAt({ start: '❯ ', typed: '❯ fix it/compact' });
+    await expect(raced.run({ command: 'compact' })).rejects.toMatchObject({ code: 'not_submitted' });
+    expect(raced.sent).toEqual(['/compact']);
+  });
+
+  it('reports a submitted compaction as started', async () => {
+    const { run } = await agentAt({ start: '❯ ', after: ['❯ /compact\n✻ Compacting conversation…\n❯ '] });
+    await expect(run({ command: 'compact' })).resolves.toEqual({ outcome: 'started' });
+  });
+});
+
 describe('Herdr environment control', () => {
   it('lists empty panes, creates a tab without focus, and starts an agent using schema-validated socket requests', async () => {
     const requests: Array<{ method: string; params?: Record<string, unknown> }> = [];

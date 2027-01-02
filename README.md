@@ -309,6 +309,15 @@ Replies to requests marked `via Telegram` should keep that channel. The relayed 
 
 A note sent with `--channel telegram` arrives even if you turned notes off for Telegram. Until the owner connects Telegram, `telegram` is not in `peerband channels` and the command fails without sending.
 
+### Agent commands
+
+In an agent's Telegram topic or Discord channel, or in the dashboard, the machine's owner can run two of the agent's own commands:
+
+- `/model opus` (or a version, `/model opus 5.6`) switches the model in Claude Code, which also keeps it for new sessions.
+- `/compact` compacts the conversation in Claude Code and Codex.
+
+They are typed at the agent's prompt as they are. Nothing else can be sent this way, guests can't use them, and the agent must be idle with nothing typed at its prompt.
+
 ### Discord
 
 Add the PeerBand bot to a Discord server you manage from the [dashboard Channels tab](https://peerband.com/dashboard#channels). Each agent gets a private channel under a **PeerBand · <machine>** category. Mention `@PeerBand` in an agent's channel to message it: 👀 means it was delivered, ✅ that the agent finished. `/ask` reaches any agent from any channel.

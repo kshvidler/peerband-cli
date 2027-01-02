@@ -1,3 +1,5 @@
+import { commandLine, type AgentCommand, type AgentCommandResult } from '../core/agent-commands.js';
+import { asksToSwitchModel, modelAnswer, submissions, typedAtPrompt } from './agent-commands.js';
 import type { EnvironmentCommand, EnvironmentResult } from '../core/environment.js';
 import { environmentMetadata, environmentParams, listEnvironment } from './environment.js';
 import { createHash, randomUUID } from 'node:crypto';
@@ -21,6 +23,12 @@ export interface HerdrAdapterOptions {
   /** Test seams for the event stream. */
   events?: Omit<HerdrEventBridgeOptions, 'log'>;
 }
+
+/** Enter follows the text on its own: Codex takes text and Enter in one burst as a paste and does not submit it. */
+const TYPING_PAUSE_MS = 300;
+const ANSWER_CHECKS = 12;
+const ANSWER_PAUSE_MS = 500;
+const pause = (ms: number): Promise<void> => new Promise((resolve) => { setTimeout(resolve, ms); });
 
 interface HerdrAgent {
   agent?: string | null;
@@ -211,6 +219,56 @@ export class HerdrAdapter implements RuntimeAdapter {
     const { client } = await this.initialize();
     const result = asObject(await client.request('agent.prompt', { target, text: message }));
     if (result.type !== 'agent_prompted') throw this.schemaMismatch('agent.prompt returned an unexpected result type');
+  }
+
+  /**
+   * Types `/model …` or `/compact` at an idle agent's prompt. Only the visible screen is read (that never
+   * scrolls the pane): before, so a draft the user left there is not submitted; once typed, so Enter is
+   * pressed only when the prompt holds exactly the command; and after, for the agent's answer.
+   */
+  async runAgentCommand(id: string, command: AgentCommand): Promise<AgentCommandResult> {
+    await this.getAgent(id);
+    const live = [...this.current.values()].find((item) => item.id === id);
+    if (!live) throw new ConnectError('stale_target', 'This Herdr agent handle is no longer current.', 'Refresh the agent list and select its current occupant.');
+    const pane = live.agent.pane_id;
+    const { client } = await this.initialize();
+    const send = async (method: 'pane.send_input' | 'pane.send_keys', params: Record<string, unknown>) => {
+      const result = asObject(await client.request(method, { pane_id: pane, ...params }));
+      if (!['ok', 'pane_info'].includes(result.type as string)) throw this.schemaMismatch(`${method} returned an unexpected result type`);
+    };
+    const screen = async (): Promise<string> => {
+      const result = asObject(await client.request('pane.read', { pane_id: pane, source: 'visible', format: 'ansi', strip_ansi: false }));
+      const text = (result.read as { text?: unknown } | undefined)?.text;
+      if (result.type !== 'pane_read' || typeof text !== 'string') throw this.schemaMismatch('pane.read returned an unexpected result type');
+      return text;
+    };
+    const line = commandLine(command);
+    const before = await screen();
+    const draft = typedAtPrompt(before);
+    if (draft === undefined) throw new ConnectError('agent_busy', "The agent isn't at its prompt.", 'Look at its terminal, then try again.');
+    if (draft) throw new ConnectError('prompt_not_empty', 'There is unsent text at the agent\'s prompt.', 'Send or clear it in the terminal, then try again.');
+    const earlier = submissions(before, line);
+    await send('pane.send_input', { text: line });
+    await pause(TYPING_PAUSE_MS);
+    if (typedAtPrompt(await screen()) !== line) throw new ConnectError('not_submitted', 'The command was typed but not submitted, because the prompt held something else.', 'Check the agent\'s prompt in the terminal.');
+    await this.getAgent(id); // The same agent must still be there when Enter is pressed.
+    await send('pane.send_keys', { keys: ['Enter'] });
+    let confirmed = false;
+    for (let check = 0; check < ANSWER_CHECKS; check++) {
+      await pause(ANSWER_PAUSE_MS);
+      const now = await screen();
+      if (command.command === 'model') {
+        if (!confirmed && asksToSwitchModel(now)) {
+          // The owner just asked for this switch; Claude Code asks once more because it re-reads the history.
+          confirmed = true;
+          await send('pane.send_keys', { keys: ['Enter'] });
+          continue;
+        }
+        const answer = submissions(now, line) > earlier ? modelAnswer(now, line) : undefined;
+        if (answer) return answer;
+      } else if (typedAtPrompt(now) !== line) return { outcome: 'started' };
+    }
+    return { outcome: 'unconfirmed' };
   }
 
   async listEnvironment(): Promise<EnvironmentResult> {

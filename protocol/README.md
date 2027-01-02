@@ -51,6 +51,20 @@ The reply is an ordinary `agent.notified` event with `channel: "share"` and
 `thread`. For connectors without the feature, the server adds the reply
 command (without `--thread`) in front of the message text instead.
 
+### Agent commands (optional capability)
+
+A connector that advertises `agent-commands` in `x-peerband-features` accepts
+`run_agent_command {agentId, command, model?, idempotencyKey}`. `command` is `model`
+(Claude Code) or `compact` (Claude Code and Codex); `model` is `opus`, `sonnet`,
+`haiku`, `fable` or a full id such as `claude-opus-5-6`. Nothing else is accepted. The
+command is typed at the agent's prompt without a relay header, so the agent runs it.
+
+It needs `principal.role: "owner"`, `agents:message` and writes enabled; agent and
+workspace allowlists apply. The agent must be idle with nothing typed at its prompt
+(`agent_busy`, `agent_blocked`, `prompt_not_empty`, `not_submitted`). The result is
+`{outcome: "done"|"started"|"not_found"|"unconfirmed", model?}`, never terminal text. There
+is no stored receipt; a repeated key gets the first answer while the connector runs.
+
 ### Environment control (optional capability)
 
 A connector implementing environment tools advertises `environment-control` in
