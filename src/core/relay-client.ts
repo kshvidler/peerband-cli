@@ -166,7 +166,7 @@ export async function runRemoteClient(
           const socket = new WebSocket(serverUrl, {
             headers: {
               Authorization: `Bearer ${credentials.credential}`,
-              "x-peerband-features": options.events ? "events,environment-control,share-replies" : "environment-control,share-replies",
+              "x-peerband-features": options.events ? "events,environment-control,share-replies,agent-commands" : "environment-control,share-replies,agent-commands",
             },
             maxPayload: MAX_FRAME,
             handshakeTimeout: 10_000,
@@ -288,7 +288,7 @@ export async function runRemoteClient(
               return;
             }
             const pending: Active = {
-              write: request.tool === "send_agent_message" || request.tool === "control_environment",
+              write: request.tool === "send_agent_message" || request.tool === "control_environment" || request.tool === "run_agent_command",
               socket,
               startedAt: Date.now(),
               tool: request.tool,

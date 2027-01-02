@@ -1,3 +1,4 @@
+import { agentCommand, requireCommandSupport, type AgentCommand, type AgentCommandResult } from './agent-commands.js';
 import { environmentCommand, type EnvironmentCommand, type EnvironmentResult } from './environment.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, rm, rmdir, unlink, writeFile } from 'node:fs/promises';
@@ -66,6 +67,8 @@ export interface RuntimeAdapter {
   getAgent(id: string): Promise<AgentRecord>;
   readOutput(id: string, options: OutputOptions): Promise<OutputResult>;
   sendMessage(id: string, message: string): Promise<void>;
+  /** Type one of the agent's own commands at its prompt and report what the agent answered. */
+  runAgentCommand?(id: string, command: AgentCommand): Promise<AgentCommandResult>;
   getCapabilities(): Capabilities;
   close?(): Promise<void>;
   /** Agent status and list-change events (metadata only). `log` receives one-line notices. Returns an unsubscribe function. */
@@ -410,6 +413,8 @@ export class ConnectorCore {
   private readonly inFlight = new Set<Promise<void>>();
   private readonly activeOperations = new Set<Promise<void>>();
   private readonly submissionLocks = new Map<string, Promise<void>>();
+  /** Agent commands by request key, so a repeated request is answered and not typed twice. */
+  private readonly commandRuns = new Map<string, { payload: string; result: Promise<AgentCommandResult> }>();
   private closed = false;
   private closePromise?: Promise<void>;
 
@@ -450,6 +455,7 @@ export class ConnectorCore {
         case 'get_agent_status': return await this.getStatus(args, principal);
         case 'get_agent_output': return await this.getOutput(args, principal);
         case 'send_agent_message': return await this.sendMessage(args, principal);
+        case 'run_agent_command': return await this.runAgentCommand(args, principal);
         case 'get_request_status': return await this.getRequestStatus(args, principal);
         default: throw new ConnectError('unsupported_capability', `Unknown tool: ${tool}.`, 'Choose one of the registered agent tools.');
       }
@@ -608,6 +614,34 @@ export class ConnectorCore {
     void job.finally(() => this.inFlight.delete(job));
     return this.publicReceipt(receipt);
     });
+  }
+
+  /**
+   * Owner-only: `/model` or `/compact` typed at the agent's own prompt, without the relay header. The result
+   * comes back in the answer itself. There is no stored receipt: older clients reject a receipt file that names
+   * a tool they do not know, which would stop them from starting after a downgrade.
+   */
+  private async runAgentCommand(args: Record<string, unknown>, principal: Principal): Promise<Record<string, unknown>> {
+    assertKeys(args, ['agentId', 'command', 'model', 'idempotencyKey']);
+    if (!this.writesEnabled) throw new ConnectError('write_disabled', 'This machine is read-only.', 'To allow commands, remove --read-only or set "enableWrites": true in connector.json on that machine.');
+    if (principal.role !== 'owner') throw new ConnectError('forbidden', 'Agent commands are owner-only.', 'Use the account that owns this machine.');
+    const command = agentCommand(args);
+    const key = args.idempotencyKey;
+    if (typeof key !== 'string' || key.length < 16 || key.length > 256) throw new ConnectError('invalid_argument', 'idempotencyKey must be 16 to 256 characters.', 'Provide a fresh random idempotency key for this request.');
+    const agent = await this.authorizedAgent(args.agentId, principal, true);
+    const requestKey = hash(canonical([hash(principal.id), 'run_agent_command', key]));
+    const payload = canonical([agent.id, command]);
+    const prior = this.commandRuns.get(requestKey);
+    if (prior && prior.payload !== payload) throw new ConnectError('idempotency_conflict', 'This key was used for a different command.', 'Use a new key for a new command.');
+    if (prior) return { ...(await prior.result) };
+    requireCommandSupport(agent.agentType, command.command);
+    if (!this.adapter.runAgentCommand) throw new ConnectError('unsupported_capability', 'This runtime does not run agent commands.', 'Run it in the terminal.');
+    if (agent.status === 'blocked') throw new ConnectError('agent_blocked', 'The agent is waiting for an answer.', 'Answer it first, then try again.');
+    if (agent.status !== 'idle' && agent.status !== 'done') throw new ConnectError('agent_busy', 'The agent is working.', 'Try again when it is idle.');
+    const result = this.adapter.runAgentCommand(agent.id, command);
+    this.commandRuns.set(requestKey, { payload, result });
+    if (this.commandRuns.size > 200) this.commandRuns.delete(this.commandRuns.keys().next().value!);
+    return { ...(await result) };
   }
 
   private authorizeEnvironment(principal: Principal): void {

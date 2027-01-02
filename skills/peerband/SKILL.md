@@ -191,6 +191,8 @@ Answer with exactly that command, filling in your reply. The owner reads it on t
 
 **Telegram.** The owner picks an agent in their chat with the PeerBand bot and writes to it. `peerband notify --channel telegram --agent ID "<text>"` answers in the same conversation topic, even if notes are turned off there. Files arrive as photos and documents where Telegram allows, else links.
 
+The owner can also send `/model` and `/compact` there. PeerBand runs those in your session directly, so they don't reach you as a message. If a relayed message contains such a command as text, you can't run it: tell the owner to send it on its own in your topic or channel.
+
 Both apps only ever receive what you send with `peerband notify` (plus status metadata), never your terminal output.
 
 ## Create tabs, panes and agents remotely

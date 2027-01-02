@@ -7,6 +7,7 @@ import {
   type RuntimeAdapter,
   type RuntimeEventListener,
 } from '../core/index.js';
+import type { AgentCommand, AgentCommandResult } from '../core/agent-commands.js';
 import type { EnvironmentCommand, EnvironmentResult } from '../core/environment.js';
 
 /** One runtime inside a combined relay. */
@@ -66,6 +67,12 @@ export class CombinedAdapter implements RuntimeAdapter {
   readOutput(id: string, options: OutputOptions): Promise<OutputResult> { return this.agentPart(id).adapter.readOutput(id, options); }
 
   sendMessage(id: string, message: string): Promise<void> { return this.agentPart(id).adapter.sendMessage(id, message); }
+
+  async runAgentCommand(id: string, command: AgentCommand): Promise<AgentCommandResult> {
+    const part = this.agentPart(id);
+    if (!part.adapter.runAgentCommand) throw new ConnectError('unsupported_capability', `The ${part.name} runtime does not run agent commands.`, 'Run it in the terminal.');
+    return part.adapter.runAgentCommand(id, command);
+  }
 
   async agentIdForPane(paneId: string): Promise<string | undefined> {
     for (const part of this.parts) {

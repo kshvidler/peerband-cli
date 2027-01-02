@@ -107,10 +107,10 @@
       "properties": {
         "type": { "const": "request" },
         "id": { "type": "string", "minLength": 1, "maxLength": 256 },
-        "tool": { "enum": ["list_agents", "get_agent_status", "get_agent_output", "get_request_status", "send_agent_message", "list_environment", "control_environment", "read_pane"] },
+        "tool": { "enum": ["list_agents", "get_agent_status", "get_agent_output", "get_request_status", "send_agent_message", "list_environment", "control_environment", "read_pane", "run_agent_command"] },
         "args": {
           "type": "object",
-          "description": "camelCase arguments: list_agents {machine, workspace, status, cursor, limit}; get_agent_status {agentId}; get_agent_output {agentId, lines, bytes, cursor}; send_agent_message {agentId, message, idempotencyKey}; get_request_status {requestId}; list_environment {}; control_environment {action, idempotencyKey, workspaceId?, tabId?, paneId?, cwd?, label?, direction?, name?, kind?, text?}; read_pane {paneId, lines?, bytes?}. Environment tools (including read_pane) require the environment-control upgrade feature, owner role and environment:control scope."
+          "description": "camelCase arguments: list_agents {machine, workspace, status, cursor, limit}; get_agent_status {agentId}; get_agent_output {agentId, lines, bytes, cursor}; send_agent_message {agentId, message, idempotencyKey}; get_request_status {requestId}; list_environment {}; control_environment {action, idempotencyKey, workspaceId?, tabId?, paneId?, cwd?, label?, direction?, name?, kind?, text?}; read_pane {paneId, lines?, bytes?}; run_agent_command {agentId, command: model|compact, model?, idempotencyKey} (needs the agent-commands upgrade feature, owner role and agents:message). Environment tools (including read_pane) require the environment-control upgrade feature, owner role and environment:control scope."
         },
         "principal": {
           "type": "object",
